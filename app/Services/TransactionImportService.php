@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Shop;
 use App\Models\ShopCreditEntry;
 use App\Models\User;
+use App\Support\BusinessTime;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
@@ -178,7 +179,7 @@ class TransactionImportService
                     'shop_id' => $shop->id,
                     'type' => $type,
                     'amount_paise' => $amount,
-                    'entry_date' => (string) ($entry['entry_date'] ?? now()->toDateString()),
+                    'entry_date' => (string) ($entry['entry_date'] ?? BusinessTime::today()),
                     'reference' => $reference,
                     'details' => filled($entry['details'] ?? null) ? (string) $entry['details'] : null,
                     'source' => ShopCreditEntry::SOURCE_IMPORT,
@@ -279,7 +280,7 @@ class TransactionImportService
             }
         }
 
-        return [$spreadsheet, 'credit-ledger-'.now()->format('Y-m-d').'.xlsx'];
+        return [$spreadsheet, 'credit-ledger-'.BusinessTime::today().'.xlsx'];
     }
 
     /**
@@ -415,7 +416,7 @@ class TransactionImportService
                 $shopId,
                 ShopCreditEntry::TYPE_ADJUSTMENT,
                 $difference,
-                now()->toDateString(),
+                BusinessTime::today(),
                 'STATEMENT-ADJ',
                 'Adjustment so the ledger matches the outstanding total printed on the statement',
                 $alreadyThere,
@@ -648,6 +649,6 @@ class TransactionImportService
             }
         }
 
-        return now()->toDateString();
+        return BusinessTime::today();
     }
 }

@@ -433,7 +433,11 @@ class ReportService
             ->all();
     }
 
-    private function iso(mixed $value): ?string
+    /**
+     * A stored UTC instant as a timezone-explicit ISO string so clients in
+     * any timezone read the same instant.
+     */
+    public function iso(mixed $value): ?string
     {
         return $value ? CarbonImmutable::parse($value, 'UTC')->toIso8601String() : null;
     }

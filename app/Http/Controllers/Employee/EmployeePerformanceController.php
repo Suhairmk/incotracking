@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Employee;
 use App\Http\Controllers\Controller;
 use App\Models\MonthlySalesTarget;
 use App\Services\ReportService;
+use App\Support\BusinessTime;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -23,7 +24,7 @@ class EmployeePerformanceController extends Controller
         ]);
 
         $month = MonthlySalesTarget::normalizeMonth(
-            $validated['month'] ?? now()->startOfMonth()->toDateString()
+            $validated['month'] ?? BusinessTime::currentMonthStart()
         );
 
         $rows = $this->reports->performanceForMonth($month, $request->user()->id);
