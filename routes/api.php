@@ -167,8 +167,10 @@ Route::prefix('v1')->group(function () {
             Route::delete('products/{product}', [AdminProductController::class, 'destroy']);
 
             Route::get('orders', [AdminOrderController::class, 'index']);
+            Route::post('orders', [AdminOrderController::class, 'store']);
             Route::get('orders/{order}', [AdminOrderController::class, 'show']);
             Route::patch('orders/{order}/status', [AdminOrderController::class, 'updateStatus']);
+            Route::delete('orders/{order}', [AdminOrderController::class, 'destroy'])->withTrashed();
 
             Route::get('reports/daily', [AdminReportController::class, 'daily']);
             Route::get('reports/attendance', [AdminReportController::class, 'attendance']);

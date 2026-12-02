@@ -6,6 +6,7 @@ use App\Models\NotificationMessage;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Shop;
+use App\Models\ShopCreditEntry;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -140,6 +141,96 @@ class OrderTest extends TestCase
 
         $this->assertDatabaseCount('orders', 1);
         $this->assertSame(1, NotificationMessage::query()->where('user_id', $this->admin->id)->count());
+    }
+
+    public function test_an_administrator_can_place_an_order_for_a_shop(): void
+    {
+        $product = Product::factory()->create(['price_paise' => 1895]);
+        $payload = $this->orderPayload([
+            'items' => [['product_id' => $product->id, 'quantity' => 2, 'free_quantity' => 1, 'unit_price_paise' => 1895]],
+        ]);
+
+        Sanctum::actingAs($this->employee);
+        $this->postJson('/api/v1/admin/orders', $payload)->assertForbidden();
+
+        Sanctum::actingAs($this->admin);
+        $this->postJson('/api/v1/admin/orders', $payload)
+            ->assertCreated()
+            ->assertJsonPath('data.employee.id', $this->admin->id)
+            ->assertJsonPath('data.total_paise', 3790)
+            ->assertJsonPath('data.items.0.free_quantity', 1);
+        $this->postJson('/api/v1/admin/orders', $payload)->assertOk();
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertSame(3790, $this->shop->fresh()->credit_balance_paise);
+        $this->assertDatabaseCount('notification_messages', 0);
+    }
+
+    public function test_admin_deletion_hides_the_order_and_reverses_its_sale_without_reversing_receipts(): void
+    {
+        $product = Product::factory()->create();
+        $payload = $this->orderPayload([
+            'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price_paise' => 1895]],
+        ]);
+        Sanctum::actingAs($this->employee);
+        $id = $this->postJson('/api/v1/employee/orders', $payload)->assertCreated()->json('data.id');
+        $this->deleteJson("/api/v1/admin/orders/{$id}")->assertForbidden();
+
+        Sanctum::actingAs($this->admin);
+        $this->postJson("/api/v1/admin/shops/{$this->shop->id}/credit", [
+            'type' => 'receipt',
+            'amount_paise' => 500,
+            'entry_date' => now()->toDateString(),
+        ])->assertCreated();
+        $this->patchJson("/api/v1/admin/orders/{$id}/status", ['status' => 'delivered'])->assertOk();
+        $this->deleteJson("/api/v1/admin/orders/{$id}")->assertOk();
+        $this->deleteJson("/api/v1/admin/orders/{$id}")->assertOk();
+        $this->assertSoftDeleted('orders', ['id' => $id]);
+        $this->assertSoftDeleted('shop_credit_entries', ['order_id' => $id]);
+        $this->assertSame(-500, $this->shop->fresh()->credit_balance_paise);
+        $this->getJson('/api/v1/admin/orders')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/v1/admin/reports/orders')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/v1/admin/reports/order-counts')->assertOk()->assertJsonCount(0, 'data');
+
+        Sanctum::actingAs($this->employee);
+        $this->getJson('/api/v1/employee/orders')->assertOk()->assertJsonCount(0, 'data');
+        $this->postJson('/api/v1/employee/orders', $payload)->assertStatus(410);
+        $this->assertDatabaseCount('orders', 1);
+    }
+
+    public function test_the_quoted_1895_paise_is_the_bill_and_an_old_surcharge_can_be_corrected(): void
+    {
+        $product = Product::factory()->create(['price_paise' => 1895]);
+        Sanctum::actingAs($this->employee);
+        $response = $this->postJson('/api/v1/employee/orders', $this->orderPayload([
+            'items' => [['product_id' => $product->id, 'quantity' => 1, 'free_quantity' => 2, 'unit_price_paise' => 1895]],
+        ]))->assertCreated()
+            ->assertJsonPath('data.total_paise', 1895)
+            ->assertJsonPath('data.items.0.line_total_paise', 1606)
+            ->assertJsonPath('data.items.0.line_tax_paise', 289);
+
+        $order = Order::query()->findOrFail($response->json('data.id'));
+        $sale = ShopCreditEntry::query()->where('order_id', $order->id)->sole();
+        $this->assertSame(1895, $sale->amount_paise);
+
+        $order->items()->update(['line_total_paise' => 1895, 'line_tax_paise' => 341]);
+        $order->update(['total_paise' => 2236, 'subtotal_paise' => 1895, 'tax_paise' => 341]);
+        $sale->update(['amount_paise' => 2236]);
+
+        $arguments = ['orderNumber' => $order->order_number];
+        $this->artisan('orders:correct-gst-surcharge', $arguments)->assertSuccessful();
+        $this->assertSame(2236, $order->fresh()->total_paise);
+        $this->assertSame(2236, $sale->fresh()->amount_paise);
+
+        $this->artisan('orders:correct-gst-surcharge', [...$arguments, '--apply' => true])->assertSuccessful();
+        $this->assertSame(1895, $order->fresh()->total_paise);
+        $this->assertSame(1895, $order->items()->sole()->grossTotalPaise());
+        $this->assertSame(1895, $sale->fresh()->amount_paise);
+        $this->assertSame(1895, $this->shop->fresh()->credit_balance_paise);
+        $this->assertDatabaseHas('activity_logs', ['action' => 'order.gst_surcharge_corrected', 'subject_id' => $order->id]);
+
+        $this->artisan('orders:correct-gst-surcharge', [...$arguments, '--apply' => true])
+            ->expectsOutput('This order already matches its quoted prices.')
+            ->assertSuccessful();
     }
 
     public function test_a_new_order_sends_fcm_to_the_registered_admin_device(): void

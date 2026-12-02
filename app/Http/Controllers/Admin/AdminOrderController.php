@@ -4,8 +4,11 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Employee\EmployeeOrderController;
 use App\Http\Resources\OrderResource;
+use App\Models\Order;
+use App\Services\ActivityLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The administrator's view of the orders queue: same filtering and status
@@ -15,6 +18,24 @@ use Illuminate\Http\Request;
  */
 class AdminOrderController extends EmployeeOrderController
 {
+    public function destroy(Request $request, Order $order, ActivityLogger $logger): JsonResponse
+    {
+        $this->authorize('delete', $order);
+
+        DB::transaction(function () use ($request, $order, $logger): void {
+            $saved = Order::withTrashed()->lockForUpdate()->findOrFail($order->id);
+            if ($saved->trashed()) {
+                return;
+            }
+
+            $this->withdrawOrderSale($saved);
+            $saved->delete();
+            $logger->log('order.deleted', $request->user(), $saved, ['order_number' => $saved->order_number]);
+        });
+
+        return response()->json(['message' => 'Order deleted.']);
+    }
+
     public function index(Request $request): JsonResponse
     {
         $validated = $request->validate([

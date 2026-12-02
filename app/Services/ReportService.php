@@ -300,6 +300,7 @@ class ReportService
         return DB::table('orders as o')
             ->join('shops as s', 's.id', '=', 'o.shop_id')
             ->join('users as u', 'u.id', '=', 'o.employee_id')
+            ->whereNull('o.deleted_at')
             ->whereDate('o.business_date', '>=', $from)
             ->whereDate('o.business_date', '<=', $to)
             ->when($employeeId, fn ($q, $id) => $q->where('o.employee_id', $id))
@@ -338,6 +339,7 @@ class ReportService
     ): Builder {
         $query = DB::table('orders as o')
             ->join('users as u', 'u.id', '=', 'o.employee_id')
+            ->whereNull('o.deleted_at')
             ->whereDate('o.business_date', '>=', $from)
             ->whereDate('o.business_date', '<=', $to)
             ->when($employeeId, fn ($q, $id) => $q->where('o.employee_id', $id));
@@ -378,6 +380,7 @@ class ReportService
         $end = CarbonImmutable::parse($month)->endOfMonth()->toDateString();
 
         $achieved = DB::table('orders')
+            ->whereNull('deleted_at')
             ->where('status', 'delivered')
             ->whereBetween('business_date', [$start, $end])
             ->when($employeeId, fn ($q, $id) => $q->where('employee_id', $id))
@@ -387,6 +390,7 @@ class ReportService
             ->keyBy('employee_id');
 
         $counts = DB::table('orders')
+            ->whereNull('deleted_at')
             ->whereBetween('business_date', [$start, $end])
             ->when($employeeId, fn ($q, $id) => $q->where('employee_id', $id))
             ->groupBy('employee_id')

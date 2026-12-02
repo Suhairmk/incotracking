@@ -75,7 +75,8 @@ class EmployeeOrderController extends Controller
         $data = $request->validated();
         $actor = $request->user();
 
-        $order = Order::query()->where('client_order_id', $data['client_order_id'])->first();
+        $clientOrderId = strtoupper($data['client_order_id']);
+        $order = Order::withTrashed()->where('client_order_id', $clientOrderId)->first();
         $created = false;
 
         if ($order === null) {
@@ -89,11 +90,16 @@ class EmployeeOrderController extends Controller
                 $created = true;
             } catch (UniqueConstraintViolationException) {
                 // A concurrent retry of the same upload won the race.
-                $order = Order::query()->where('client_order_id', $data['client_order_id'])->firstOrFail();
+                $order = Order::withTrashed()->where('client_order_id', $clientOrderId)->firstOrFail();
             }
         }
 
-        if ($created) {
+        if (! $created) {
+            abort_if($order->employee_id !== $actor->id, 409, 'This order ID is already in use.');
+            abort_if($order->trashed(), 410, 'An administrator deleted this order.');
+        }
+
+        if ($created && ! $actor->isAdmin()) {
             $notifications->notifyAdmins(
                 'New order '.$order->order_number,
                 sprintf(
@@ -144,7 +150,11 @@ class EmployeeOrderController extends Controller
         ]);
 
         $target = OrderStatus::from($validated['status']);
-        $order = $this->changeStatus($order, $request->user(), $target);
+        $order = DB::transaction(fn (): Order => $this->changeStatus(
+            Order::query()->lockForUpdate()->findOrFail($order->id),
+            $request->user(),
+            $target,
+        ));
 
         return response()->json([
             'data' => new OrderResource($order->load(self::RELATIONS)),
@@ -329,17 +339,21 @@ class EmployeeOrderController extends Controller
         $order->fill($attributes)->save();
 
         if ($target === OrderStatus::Cancelled) {
-            // The credit sale never happened: withdraw the order's ledger row
-            // so the outstanding balance never counts a cancelled order.
-            // Deleted one by one so the soft-delete events (and the balance
-            // refresh they trigger) actually run.
-            ShopCreditEntry::query()
-                ->where('order_id', $order->id)
-                ->where('source', ShopCreditEntry::SOURCE_ORDER)
-                ->get()
-                ->each(fn (ShopCreditEntry $entry) => $entry->delete());
+            $this->withdrawOrderSale($order);
         }
 
         return $order;
+    }
+
+    protected function withdrawOrderSale(Order $order): void
+    {
+        Shop::query()->lockForUpdate()->findOrFail($order->shop_id);
+
+        ShopCreditEntry::query()
+            ->where('order_id', $order->id)
+            ->where('source', ShopCreditEntry::SOURCE_ORDER)
+            ->where('type', ShopCreditEntry::TYPE_SALE)
+            ->get()
+            ->each(fn (ShopCreditEntry $entry) => $entry->delete());
     }
 }
