@@ -12,7 +12,7 @@ use Illuminate\Validation\Rule;
 
 /**
  * Monthly sales targets and the performance against them. Achievement is
- * measured on delivered orders at their taxable value (ex-GST).
+ * measured on delivered orders at their final value with GST included.
  */
 class AdminTargetController extends Controller
 {

@@ -97,7 +97,7 @@ class EmployeeOrderController extends Controller
             $notifications->notifyAdmins(
                 'New order '.$order->order_number,
                 sprintf(
-                    '%s placed an order for %s — ₹%s (%d item%s).',
+                    '%s placed an order for %s — ₹%s (GST included) · %d item%s.',
                     $order->employee?->name ?? 'An executive',
                     $order->shop?->name ?? 'a shop',
                     number_format($order->total_paise / 100, 2, '.', ','),
@@ -237,7 +237,7 @@ class EmployeeOrderController extends Controller
         ]);
 
         $rateBp = Tax::ORDER_RATE_BP;
-        $subtotal = 0;
+        $total = 0;
         $tax = 0;
 
         foreach ($data['items'] as $line) {
@@ -256,7 +256,7 @@ class EmployeeOrderController extends Controller
             $gross = $quantity * $unitPrice;
             $lineTax = Tax::includedLineTax($gross, $rateBp);
             $lineTotal = $gross - $lineTax;
-            $subtotal += $lineTotal;
+            $total += $gross;
             $tax += $lineTax;
 
             $order->items()->create([
@@ -273,8 +273,8 @@ class EmployeeOrderController extends Controller
         }
 
         $order->update([
-            'total_paise' => $subtotal + $tax,
-            'subtotal_paise' => $subtotal,
+            'total_paise' => $total,
+            'subtotal_paise' => $total - $tax,
             'tax_paise' => $tax,
             'tax_rate_bp' => $rateBp,
             // Built from the auto-increment id, so it is unique without a

@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * A field executive's sales target for one calendar month. Achievement is
- * measured against delivered orders at their taxable value (ex-GST), so a
+ * measured against the final GST-inclusive value of delivered orders, so a
  * target and the sales counted towards it are always comparable.
  */
 class MonthlySalesTarget extends Model

@@ -223,7 +223,7 @@ class AdminReportController extends Controller
     }
 
     /**
-     * Order report: one row per order with shop, field staff, money split
+     * Order report: one row per order with shop, field staff, final amount
      * and status, filtered by business date. CSV export for spreadsheets.
      */
     public function orders(Request $request): JsonResponse|StreamedResponse
@@ -249,7 +249,7 @@ class AdminReportController extends Controller
         if (($validated['export'] ?? null) === 'csv') {
             return $this->csv(
                 "orders-report-{$from}-to-{$to}.csv",
-                ['Order Number', 'Shop', 'Field Staff', 'Products', 'Quantities', 'Unit Prices', 'Subtotal', 'GST', 'Grand Total', 'Date', 'Status'],
+                ['Order Number', 'Shop', 'Field Staff', 'Products', 'Quantities', 'Unit Prices', 'Total (GST included)', 'Date', 'Status'],
                 $query->cursor(),
                 fn (object $row) => $this->orderCsvCells($row)
             );
@@ -294,7 +294,7 @@ class AdminReportController extends Controller
         if (($validated['export'] ?? null) === 'csv') {
             return $this->csv(
                 "order-counts-{$from}-to-{$to}-by-{$groupBy}.csv",
-                ['Period', 'Employee Code', 'Employee', 'Orders', 'Delivered', 'Pending', 'Cancelled', 'Sales (ex-GST)', 'GST'],
+                ['Period', 'Employee Code', 'Employee', 'Orders', 'Delivered', 'Pending', 'Cancelled', 'Sales (GST included)'],
                 $query->cursor(),
                 fn (object $row) => [
                     $row->period,
@@ -304,8 +304,7 @@ class AdminReportController extends Controller
                     (int) $row->delivered,
                     (int) $row->pending,
                     (int) $row->cancelled,
-                    round((int) $row->sales_paise / 100, 2),
-                    round((int) $row->tax_paise / 100, 2),
+                    round((int) $row->total_paise / 100, 2),
                 ]
             );
         }
@@ -321,6 +320,7 @@ class AdminReportController extends Controller
             'cancelled' => (int) $row->cancelled,
             'sales_paise' => (int) $row->sales_paise,
             'tax_paise' => (int) $row->tax_paise,
+            'total_paise' => (int) $row->total_paise,
         ])->values();
 
         return response()->json([
@@ -349,8 +349,6 @@ class AdminReportController extends Controller
             $lines->pluck('product_name')->implode(' | '),
             $lines->pluck('quantity')->implode(' | '),
             $lines->map(fn ($line) => round($line->unit_price_paise / 100, 2))->implode(' | '),
-            round($row->subtotal_paise / 100, 2),
-            round($row->tax_paise / 100, 2),
             round($row->total_paise / 100, 2),
             (string) $row->business_date,
             $row->status,

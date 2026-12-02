@@ -66,9 +66,9 @@ class TargetReportTest extends TestCase
             'target_paise' => 500000,
         ])->assertCreated()->assertJsonPath('data.target_paise', 500000);
 
-        // Two delivered orders worth 400000 before GST and one pending order.
-        $this->placeOrder(177000, 'delivered', now()->toDateString());
-        $this->placeOrder(295000, 'delivered', now()->toDateString());
+        // Two delivered orders worth 400000 including GST and one pending order.
+        $this->placeOrder(150000, 'delivered', now()->toDateString());
+        $this->placeOrder(250000, 'delivered', now()->toDateString());
         $this->placeOrder(900000, 'pending', now()->toDateString());
 
         Sanctum::actingAs($this->admin);
@@ -89,7 +89,7 @@ class TargetReportTest extends TestCase
         $this->assertNotNull($row['target_id']);
     }
 
-    public function test_achievement_counts_delivered_orders_at_taxable_value_excluding_gst(): void
+    public function test_achievement_uses_the_final_amount_on_delivered_orders(): void
     {
         $month = now()->startOfMonth()->toDateString();
 
@@ -117,7 +117,7 @@ class TargetReportTest extends TestCase
         $row = collect($this->getJson('/api/v1/admin/targets?month='.$month)->assertOk()->json('data'))
             ->firstWhere('employee_id', $this->employee->id);
 
-        $this->assertSame(84746, $row['achieved_paise']);
+        $this->assertSame(100000, $row['achieved_paise']);
     }
 
     public function test_a_row_without_a_target_reports_zero_and_no_target_set(): void
@@ -184,7 +184,7 @@ class TargetReportTest extends TestCase
             'target_paise' => 900000,
         ]);
 
-        $this->placeOrder(141600, 'delivered', now()->toDateString());
+        $this->placeOrder(120000, 'delivered', now()->toDateString());
 
         Sanctum::actingAs($this->employee);
         $row = $this->getJson('/api/v1/employee/performance?month='.$month)
@@ -226,6 +226,7 @@ class TargetReportTest extends TestCase
         $this->assertSame(1, $mine['delivered']);
         $this->assertSame(1, $mine['pending']);
         $this->assertSame(30000, $mine['sales_paise']);
+        $this->assertSame(35400, $mine['total_paise']);
 
         $byMonth = $this->getJson('/api/v1/admin/reports/order-counts?group_by=month')
             ->assertOk()
@@ -234,6 +235,7 @@ class TargetReportTest extends TestCase
         $mineMonth = collect($byMonth)->firstWhere('employee_id', $this->employee->id);
         $this->assertSame(now()->format('Y-m'), $mineMonth['period']);
         $this->assertSame(2, $mineMonth['orders']);
+        $this->assertSame(35400, $mineMonth['total_paise']);
     }
 
     public function test_the_order_report_lists_orders_with_their_money_split(): void
@@ -249,6 +251,7 @@ class TargetReportTest extends TestCase
         $this->assertSame('delivered', $row['status']);
         $this->assertNotEmpty($row['items']);
         $this->assertSame(now()->toDateString(), $row['business_date']);
+        $this->assertSame(50000, $row['total_paise']);
 
         // Filterable by field staff.
         $this->getJson('/api/v1/admin/reports/orders?employee_id='.User::factory()->create()->id)
@@ -261,12 +264,19 @@ class TargetReportTest extends TestCase
         $this->placeOrder(50000, 'delivered', now()->toDateString());
 
         Sanctum::actingAs($this->admin);
-        $this->get('/api/v1/admin/reports/orders?export=csv')
+        $orders = $this->get('/api/v1/admin/reports/orders?export=csv')
             ->assertOk()
-            ->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
+            ->assertHeader('Content-Type', 'text/csv; charset=UTF-8')
+            ->streamedContent();
+        $this->assertStringContainsString('"Total (GST included)"', $orders);
+        $this->assertSame('500', str_getcsv(explode("\n", $orders)[1], escape: '')[6]);
+        $this->assertStringNotContainsString('Subtotal', $orders);
 
-        $this->get('/api/v1/admin/reports/order-counts?export=csv')
+        $counts = $this->get('/api/v1/admin/reports/order-counts?export=csv')
             ->assertOk()
-            ->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
+            ->assertHeader('Content-Type', 'text/csv; charset=UTF-8')
+            ->streamedContent();
+        $this->assertStringContainsString('"Sales (GST included)"', $counts);
+        $this->assertSame('500', str_getcsv(explode("\n", $counts)[1], escape: '')[7]);
     }
 }

@@ -11,7 +11,7 @@ use Illuminate\Http\Request;
 
 /**
  * The signed-in field executive's own target and achievement for a month:
- * delivered orders only, at their taxable value (ex-GST).
+ * delivered orders at their final value with GST included.
  */
 class EmployeePerformanceController extends Controller
 {

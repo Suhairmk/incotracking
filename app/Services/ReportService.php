@@ -358,7 +358,8 @@ class ReportService
                  SUM(o.status = 'pending') AS pending,
                  SUM(o.status = 'cancelled') AS cancelled,
                  COALESCE(SUM(o.subtotal_paise), 0) AS sales_paise,
-                 COALESCE(SUM(o.tax_paise), 0) AS tax_paise"
+                 COALESCE(SUM(o.tax_paise), 0) AS tax_paise,
+                 COALESCE(SUM(o.total_paise), 0) AS total_paise"
             )
             ->orderBy('period')
             ->orderBy('employee_name');
@@ -366,8 +367,7 @@ class ReportService
 
     /**
      * Monthly target versus achieved sales for every field executive:
-     * delivered orders only, at their taxable value (ex-GST), so the
-     * achievement percentage compares like with like.
+     * delivered orders at their final GST-inclusive value.
      *
      * @return array<int, array<string, mixed>>
      */
@@ -382,7 +382,7 @@ class ReportService
             ->whereBetween('business_date', [$start, $end])
             ->when($employeeId, fn ($q, $id) => $q->where('employee_id', $id))
             ->groupBy('employee_id')
-            ->selectRaw('employee_id, COALESCE(SUM(subtotal_paise), 0) AS achieved_paise, COUNT(*) AS delivered_orders')
+            ->selectRaw('employee_id, COALESCE(SUM(total_paise), 0) AS achieved_paise, COUNT(*) AS delivered_orders')
             ->get()
             ->keyBy('employee_id');
 
