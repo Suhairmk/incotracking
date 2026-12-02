@@ -33,12 +33,13 @@ class FcmClient
         foreach ($tokens as $token) {
             $payload = [
                 'message' => [
+                    // The HTTP v1 token field accepts both existing tokens and FIDs.
                     'token' => $token->fcm_token,
                     'notification' => [
                         'title' => $title,
                         'body' => $body,
                     ],
-                    'data' => array_map('strval', $data),
+                    'data' => (object) array_map('strval', $data),
                     'android' => [
                         'priority' => 'high',
                         'notification' => [
@@ -69,7 +70,7 @@ class FcmClient
             $status = (string) $response->json('error.status');
             $errorCode = (string) ($response->json('error.details.0.errorCode') ?? '');
 
-            if ($response->status() === 404 || $errorCode === 'UNREGISTERED') {
+            if ($errorCode === 'UNREGISTERED') {
                 $invalid[] = $token->id;
                 $token->forceFill(['is_active' => false])->save();
             }

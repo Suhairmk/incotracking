@@ -53,21 +53,21 @@ class CreditLedgerTest extends TestCase
     {
         $order = $this->placeOrder(100000);
 
-        // 100000 taxable + 18% GST = 118000 owed by the shop.
+        // The GST-inclusive quoted price is the amount owed by the shop.
         $this->assertDatabaseHas('shop_credit_entries', [
             'shop_id' => $this->shop->id,
             'type' => ShopCreditEntry::TYPE_SALE,
-            'amount_paise' => 118000,
+            'amount_paise' => 100000,
             'order_id' => $order->id,
             'source' => ShopCreditEntry::SOURCE_ORDER,
         ]);
-        $this->assertSame(118000, (int) $this->shop->fresh()->credit_balance_paise);
+        $this->assertSame(100000, (int) $this->shop->fresh()->credit_balance_paise);
 
         Sanctum::actingAs($this->admin);
         $response = $this->getJson('/api/v1/admin/shops/'.$this->shop->id.'/credit')->assertOk();
 
-        $this->assertSame(118000, $response->json('meta.balance_paise'));
-        $this->assertSame(118000, $response->json('meta.debit_paise'));
+        $this->assertSame(100000, $response->json('meta.balance_paise'));
+        $this->assertSame(100000, $response->json('meta.debit_paise'));
         $this->assertTrue($response->json('data.0.read_only'));
         $this->assertSame($order->order_number, $response->json('data.0.order_number'));
     }
@@ -149,7 +149,7 @@ class CreditLedgerTest extends TestCase
 
         $this->assertDatabaseHas('shop_credit_entries', [
             'id' => $entry->id,
-            'amount_paise' => 118000,
+            'amount_paise' => 100000,
             'deleted_at' => null,
         ]);
     }

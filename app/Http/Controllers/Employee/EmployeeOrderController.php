@@ -253,10 +253,9 @@ class EmployeeOrderController extends Controller
 
             $quantity = (int) $line['quantity'];
             $unitPrice = (int) $line['unit_price_paise'];
-            $lineTotal = $quantity * $unitPrice;
-            // GST is added on top of the quoted price, rounded per line so
-            // the invoice and the PDF always agree to the paisa.
-            $lineTax = Tax::lineTax($lineTotal, $rateBp);
+            $gross = $quantity * $unitPrice;
+            $lineTax = Tax::includedLineTax($gross, $rateBp);
+            $lineTotal = $gross - $lineTax;
             $subtotal += $lineTotal;
             $tax += $lineTax;
 
@@ -266,6 +265,7 @@ class EmployeeOrderController extends Controller
                 'unit' => $product->unit,
                 'unit_price_paise' => $unitPrice,
                 'quantity' => $quantity,
+                'free_quantity' => (int) ($line['free_quantity'] ?? 0),
                 'line_total_paise' => $lineTotal,
                 'line_tax_paise' => $lineTax,
                 'tax_rate_bp' => $rateBp,

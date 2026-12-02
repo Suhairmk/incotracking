@@ -17,6 +17,7 @@ class OrderItem extends Model
         'unit',
         'unit_price_paise',
         'quantity',
+        'free_quantity',
         'line_total_paise',
         'line_tax_paise',
         'tax_rate_bp',
@@ -27,6 +28,7 @@ class OrderItem extends Model
         return [
             'unit_price_paise' => 'integer',
             'quantity' => 'integer',
+            'free_quantity' => 'integer',
             'line_total_paise' => 'integer',
             'line_tax_paise' => 'integer',
             'tax_rate_bp' => 'integer',

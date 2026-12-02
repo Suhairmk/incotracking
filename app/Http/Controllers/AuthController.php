@@ -6,6 +6,7 @@ use App\Http\Requests\Auth\ForgotPasswordRequest;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Http\Requests\Auth\ResetPasswordRequest;
 use App\Http\Resources\UserResource;
+use App\Models\DeviceToken;
 use App\Models\User;
 use App\Services\ActivityLogger;
 use Illuminate\Http\JsonResponse;
@@ -61,6 +62,15 @@ class AuthController extends Controller
 
     public function logout(Request $request): JsonResponse
     {
+        $validated = $request->validate(['device_id' => ['nullable', 'string', 'max:100']]);
+
+        if (filled($validated['device_id'] ?? null)) {
+            DeviceToken::query()
+                ->where('user_id', $request->user()->id)
+                ->where('device_id', $validated['device_id'])
+                ->delete();
+        }
+
         $token = $request->user()->currentAccessToken();
         $token?->delete();
 

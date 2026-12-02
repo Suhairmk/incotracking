@@ -46,6 +46,8 @@ Route::prefix('v1')->group(function () {
             // Read-only for every signed-in user: it is the header printed
             // on shared PDFs. Only administrators may change it (below).
             Route::get('settings/company', [AdminCompanySettingsController::class, 'show']);
+            Route::post('device-token', [DeviceTokenController::class, 'store']);
+            Route::delete('device-token', [DeviceTokenController::class, 'destroy']);
 
             Route::get('photos/attendance/{attendance}/{type}', [PhotoController::class, 'attendance'])
                 ->whereIn('type', [

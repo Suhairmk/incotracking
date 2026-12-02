@@ -17,6 +17,7 @@ class OrderItemResource extends JsonResource
             'unit' => $this->unit,
             'unit_price_paise' => $this->unit_price_paise,
             'quantity' => $this->quantity,
+            'free_quantity' => $this->free_quantity,
             'line_total_paise' => $this->line_total_paise,
             'line_tax_paise' => $this->line_tax_paise,
             'tax_rate_bp' => $this->tax_rate_bp,

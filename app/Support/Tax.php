@@ -3,7 +3,7 @@
 namespace App\Support;
 
 /**
- * Flat GST applied to every newly placed order.
+ * GST included in the quoted prices of newly placed orders.
  *
  * Money travels as integer paise, so a line's tax is rounded half-up with
  * integer arithmetic. The mobile app mirrors this exact formula for the
@@ -18,15 +18,17 @@ final class Tax
     public const ORDER_RATE_BP = 1800;
 
     /**
-     * Tax for one taxable amount, rounded half-up to the nearest paise.
+     * Tax portion of one GST-inclusive amount, rounded half-up in paise.
      */
-    public static function lineTax(int $taxablePaise, int $rateBp = self::ORDER_RATE_BP): int
+    public static function includedLineTax(int $grossPaise, int $rateBp = self::ORDER_RATE_BP): int
     {
-        if ($taxablePaise <= 0 || $rateBp <= 0) {
+        if ($grossPaise <= 0 || $rateBp <= 0) {
             return 0;
         }
 
-        return intdiv($taxablePaise * $rateBp + 5000, 10000);
+        $divisor = 10000 + $rateBp;
+
+        return intdiv($grossPaise * $rateBp + intdiv($divisor, 2), $divisor);
     }
 
     /**

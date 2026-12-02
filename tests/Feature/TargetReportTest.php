@@ -66,9 +66,9 @@ class TargetReportTest extends TestCase
             'target_paise' => 500000,
         ])->assertCreated()->assertJsonPath('data.target_paise', 500000);
 
-        // Two delivered orders (ex-GST) and one that is still pending.
-        $this->placeOrder(150000, 'delivered', now()->toDateString());
-        $this->placeOrder(250000, 'delivered', now()->toDateString());
+        // Two delivered orders worth 400000 before GST and one pending order.
+        $this->placeOrder(177000, 'delivered', now()->toDateString());
+        $this->placeOrder(295000, 'delivered', now()->toDateString());
         $this->placeOrder(900000, 'pending', now()->toDateString());
 
         Sanctum::actingAs($this->admin);
@@ -93,8 +93,7 @@ class TargetReportTest extends TestCase
     {
         $month = now()->startOfMonth()->toDateString();
 
-        // A taxed order: 100000 taxable + 18% GST = 118000 charged, but only
-        // the taxable value may count towards the target.
+        // A quoted total of 100000 includes 15254 of GST.
         $product = Product::factory()->create(['price_paise' => 100000]);
         Sanctum::actingAs($this->employee);
         $id = $this->postJson('/api/v1/employee/orders', [
@@ -111,14 +110,14 @@ class TargetReportTest extends TestCase
         ]);
 
         $order = Order::query()->whereKey($id)->sole();
-        $this->assertSame(118000, $order->total_paise);
-        $this->assertSame(100000, $order->subtotal_paise);
+        $this->assertSame(100000, $order->total_paise);
+        $this->assertSame(84746, $order->subtotal_paise);
 
         Sanctum::actingAs($this->admin);
         $row = collect($this->getJson('/api/v1/admin/targets?month='.$month)->assertOk()->json('data'))
             ->firstWhere('employee_id', $this->employee->id);
 
-        $this->assertSame(100000, $row['achieved_paise']);
+        $this->assertSame(84746, $row['achieved_paise']);
     }
 
     public function test_a_row_without_a_target_reports_zero_and_no_target_set(): void
@@ -185,7 +184,7 @@ class TargetReportTest extends TestCase
             'target_paise' => 900000,
         ]);
 
-        $this->placeOrder(120000, 'delivered', now()->toDateString());
+        $this->placeOrder(141600, 'delivered', now()->toDateString());
 
         Sanctum::actingAs($this->employee);
         $row = $this->getJson('/api/v1/employee/performance?month='.$month)
@@ -213,8 +212,8 @@ class TargetReportTest extends TestCase
 
     public function test_order_counts_are_reported_per_employee_by_day_and_month(): void
     {
-        $this->placeOrder(10000, 'delivered', now()->toDateString());
-        $this->placeOrder(20000, 'pending', now()->toDateString());
+        $this->placeOrder(11800, 'delivered', now()->toDateString());
+        $this->placeOrder(23600, 'pending', now()->toDateString());
 
         Sanctum::actingAs($this->admin);
 

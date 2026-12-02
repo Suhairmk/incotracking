@@ -8,6 +8,9 @@ use App\Models\Product;
 use App\Models\Shop;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -59,27 +62,31 @@ class OrderTest extends TestCase
 
         $payload = $this->orderPayload();
         $payload['items'][0]['product_id'] = $first->id;
+        $payload['items'][0]['free_quantity'] = 5;
         $payload['items'][1]['product_id'] = $second->id;
 
         $response = $this->postJson('/api/v1/employee/orders', $payload)->assertCreated();
 
         $response->assertJsonPath('data.status', 'pending')
             ->assertJsonPath('data.status_label', 'Pending')
-            ->assertJsonPath('data.subtotal_paise', 27500)
-            ->assertJsonPath('data.tax_paise', 4950)
+            ->assertJsonPath('data.subtotal_paise', 23305)
+            ->assertJsonPath('data.tax_paise', 4195)
             ->assertJsonPath('data.tax_rate_bp', 1800)
             ->assertJsonPath('data.taxed', true)
             ->assertJsonPath('data.business_date', now()->toDateString())
-            ->assertJsonPath('data.total_paise', 32450)
+            ->assertJsonPath('data.total_paise', 27500)
             ->assertJsonPath('data.shop.id', $this->shop->id)
             ->assertJsonPath('data.employee.id', $this->employee->id)
             ->assertJsonCount(2, 'data.items')
             ->assertJsonPath('data.items.0.product_name', 'Sunflower Oil 1L')
-            ->assertJsonPath('data.items.0.line_total_paise', 20000)
-            ->assertJsonPath('data.items.0.line_tax_paise', 3600)
+            ->assertJsonPath('data.items.0.quantity', 2)
+            ->assertJsonPath('data.items.0.free_quantity', 5)
+            ->assertJsonPath('data.items.0.line_total_paise', 16949)
+            ->assertJsonPath('data.items.0.line_tax_paise', 3051)
             ->assertJsonPath('data.items.0.tax_rate_bp', 1800)
-            ->assertJsonPath('data.items.1.line_total_paise', 7500)
-            ->assertJsonPath('data.items.1.line_tax_paise', 1350);
+            ->assertJsonPath('data.items.1.free_quantity', 0)
+            ->assertJsonPath('data.items.1.line_total_paise', 6356)
+            ->assertJsonPath('data.items.1.line_tax_paise', 1144);
 
         $orderNumber = $response->json('order_number') ?? $response->json('data.order_number');
         $this->assertMatchesRegularExpression('/^ORD-\d{8}-\d{6}$/', $orderNumber);
@@ -89,12 +96,18 @@ class OrderTest extends TestCase
             'shop_id' => $this->shop->id,
             'employee_id' => $this->employee->id,
             'status' => 'pending',
-            'total_paise' => 32450,
-            'subtotal_paise' => 27500,
-            'tax_paise' => 4950,
+            'total_paise' => 27500,
+            'subtotal_paise' => 23305,
+            'tax_paise' => 4195,
             'tax_rate_bp' => 1800,
             'business_date' => now()->toDateString(),
             'client_order_id' => $payload['client_order_id'],
+        ]);
+        $this->assertDatabaseHas('order_items', [
+            'order_id' => $response->json('data.id'),
+            'product_id' => $first->id,
+            'quantity' => 2,
+            'free_quantity' => 5,
         ]);
 
         // Every active administrator gets an in-app notification row; the
@@ -129,6 +142,43 @@ class OrderTest extends TestCase
         $this->assertSame(1, NotificationMessage::query()->where('user_id', $this->admin->id)->count());
     }
 
+    public function test_a_new_order_sends_fcm_to_the_registered_admin_device(): void
+    {
+        $projectId = 'fieldtrack-test';
+        $endpoint = "https://fcm.googleapis.com/v1/projects/{$projectId}/messages:send";
+        config(['firebase.enabled' => true, 'firebase.project_id' => $projectId]);
+        Cache::put('firebase:access_token:'.sha1($projectId), 'test-access-token', 60);
+        Http::preventStrayRequests();
+        Http::fake([$endpoint => Http::response(['name' => 'test-message'])]);
+
+        $this->postJson('/api/v1/device-token')->assertUnauthorized();
+        Sanctum::actingAs($this->admin);
+        $this->postJson('/api/v1/device-token', [
+            'device_id' => 'admin-device',
+            'fcm_token' => 'admin-installation',
+            'platform' => 'android',
+        ])->assertOk();
+
+        $product = Product::factory()->create();
+        Sanctum::actingAs($this->employee);
+        $payload = $this->orderPayload([
+            'items' => [['product_id' => $product->id, 'quantity' => 10000, 'unit_price_paise' => 118]],
+        ]);
+        $order = $this->postJson('/api/v1/employee/orders', $payload)->assertCreated();
+        $this->postJson('/api/v1/employee/orders', $payload)->assertOk();
+
+        Http::assertSentCount(1);
+        Http::assertSent(function (Request $request) use ($endpoint, $order): bool {
+            $message = json_decode($request->body(), true)['message'];
+
+            return $request->url() === $endpoint
+                && $message['token'] === 'admin-installation'
+                && $message['data']['order_id'] === (string) $order->json('data.id')
+                && $message['data']['total_paise'] === '1180000';
+        });
+        $this->assertDatabaseHas('notification_messages', ['user_id' => $this->admin->id, 'status' => 'sent']);
+    }
+
     public function test_order_input_is_validated(): void
     {
         $product = Product::factory()->create();
@@ -144,6 +194,20 @@ class OrderTest extends TestCase
         $this->postJson('/api/v1/employee/orders', $payload)
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['items.0.quantity']);
+
+        foreach ([-1, 10001, 1.5] as $freeQuantity) {
+            $payload = $this->orderPayload([
+                'items' => [[
+                    'product_id' => $product->id,
+                    'quantity' => 1,
+                    'free_quantity' => $freeQuantity,
+                    'unit_price_paise' => 10000,
+                ]],
+            ]);
+            $this->postJson('/api/v1/employee/orders', $payload)
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['items.0.free_quantity']);
+        }
 
         $payload = $this->orderPayload();
         $payload['items'][0]['product_id'] = 999999;
@@ -173,10 +237,9 @@ class OrderTest extends TestCase
         $payload['items'] = [['product_id' => $product->id, 'quantity' => 2, 'unit_price_paise' => 9000]];
 
         $response = $this->postJson('/api/v1/employee/orders', $payload)->assertCreated();
-        // GST sits on top of the quoted price: 18000 + 18% = 21240.
-        $this->assertSame(18000, $response->json('data.subtotal_paise'));
-        $this->assertSame(3240, $response->json('data.tax_paise'));
-        $this->assertSame(21240, $response->json('data.total_paise'));
+        $this->assertSame(15254, $response->json('data.subtotal_paise'));
+        $this->assertSame(2746, $response->json('data.tax_paise'));
+        $this->assertSame(18000, $response->json('data.total_paise'));
 
         // The catalogue reprices (or is retired) while the order sits in the
         // queue: the synced order still says what the agent sold it for.
@@ -184,7 +247,7 @@ class OrderTest extends TestCase
 
         $this->getJson('/api/v1/employee/orders/'.$response->json('data.id'))
             ->assertOk()
-            ->assertJsonPath('data.total_paise', 21240)
+            ->assertJsonPath('data.total_paise', 18000)
             ->assertJsonPath('data.items.0.unit_price_paise', 9000);
     }
 
