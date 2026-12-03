@@ -63,7 +63,7 @@ class VisitService
                     'latitude_e7' => Geo::toE7((float) $data['latitude']),
                     'longitude_e7' => Geo::toE7((float) $data['longitude']),
                     'accuracy_meters' => (int) round((float) $data['accuracy_meters']),
-                    'device_recorded_at' => CarbonImmutable::parse($data['device_recorded_at'], 'UTC'),
+                    'device_recorded_at' => CarbonImmutable::parse($data['device_recorded_at'], 'UTC')->utc(),
                     'server_recorded_at' => $serverNow,
                     'remarks' => $data['remarks'] ?? null,
                     'outcome' => $data['outcome'],

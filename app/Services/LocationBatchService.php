@@ -55,10 +55,9 @@ class LocationBatchService
         $rejectedPreview = [];
         $newAcceptedTimes = [];
 
-        $earliest = ($attendance->start_device_recorded_at ?? $attendance->start_time)
-            ->subMinutes(10);
+        $earliest = $attendance->workStartedAt()->copy()->subMinutes(10);
         $latest = $attendance->status === AttendanceStatus::Completed
-            ? ($attendance->end_device_recorded_at ?? $attendance->end_time ?? $now)->addMinutes(10)
+            ? ($attendance->workEndedAt() ?? $now)->copy()->addMinutes(10)
             : $now->addMinutes(5);
 
         foreach ($unique as $clientId => $point) {
@@ -66,7 +65,7 @@ class LocationBatchService
                 continue;
             }
 
-            $recordedAt = CarbonImmutable::parse($point['recorded_at'], 'UTC');
+            $recordedAt = CarbonImmutable::parse($point['recorded_at'], 'UTC')->utc();
             $accuracy = (int) round((float) $point['accuracy_meters']);
             $speedKmh = isset($point['speed_kmh']) ? (float) $point['speed_kmh'] : null;
 

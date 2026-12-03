@@ -62,14 +62,19 @@ class BusinessTimezoneTest extends TestCase
         Attendance::factory()->completed()->create([
             'employee_id' => $this->employee->id,
             'work_date' => '2026-01-06',
-            'start_time' => $start,
+            'start_time' => $start->copy()->addMinutes(20),
             'start_device_recorded_at' => $start,
-            'end_time' => $start->copy()->addHours(2),
+            'end_time' => $start->copy()->addHours(3),
             'end_device_recorded_at' => $start->copy()->addHours(2),
             'total_working_seconds' => 7200,
         ]);
 
         Sanctum::actingAs($this->admin);
+        $this->getJson('/api/v1/admin/attendance?from=2026-01-06&to=2026-01-06')
+            ->assertOk()
+            ->assertJsonPath('data.0.start_time', $start->toIso8601String())
+            ->assertJsonPath('data.0.end_time', $start->copy()->addHours(2)->toIso8601String());
+
         $csv = $this->get('/api/v1/admin/reports/daily?date=2026-01-06&export=csv')
             ->assertOk()
             ->streamedContent();

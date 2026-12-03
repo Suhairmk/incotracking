@@ -35,7 +35,7 @@ class AttendanceFlowTest extends TestCase
             'latitude' => 12.9715987,
             'longitude' => 77.5945627,
             'accuracy_meters' => 9,
-            'device_recorded_at' => $startDeviceTime->toIso8601String(),
+            'device_recorded_at' => $startDeviceTime->copy()->setTimezone('Asia/Kolkata')->toIso8601String(),
             'device_id' => 'android-test-device',
             'meter_photo' => UploadedFile::fake()->image('meter.jpg', 1200, 900),
             'photo' => UploadedFile::fake()->image('selfie.jpg', 900, 1200),
@@ -47,6 +47,7 @@ class AttendanceFlowTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.start_client_id', $startClientId)
+            ->assertJsonPath('data.start_time', $startDeviceTime->toIso8601String())
             ->assertJsonPath('data.status', 'active')
             ->assertJsonPath('meta.created', true);
 
@@ -83,13 +84,14 @@ class AttendanceFlowTest extends TestCase
         ], ['Accept' => 'application/json'])->assertStatus(409);
 
         $endClientId = (string) Str::ulid();
+        $endDeviceTime = $startDeviceTime->copy()->addMinutes(75);
         $endResponse = $this->post('/api/v1/employee/attendance/end', [
             'start_client_id' => $startClientId,
             'end_client_id' => $endClientId,
             'latitude' => 12.9720000,
             'longitude' => 77.5950000,
             'accuracy_meters' => 7,
-            'device_recorded_at' => now('UTC')->toIso8601String(),
+            'device_recorded_at' => $endDeviceTime->copy()->setTimezone('Asia/Kolkata')->toIso8601String(),
             'device_id' => 'android-test-device',
             'meter_photo' => UploadedFile::fake()->image('meter.jpg', 1200, 900),
             'photo' => UploadedFile::fake()->image('end.jpg', 900, 1200),
@@ -97,12 +99,14 @@ class AttendanceFlowTest extends TestCase
 
         $endResponse->assertOk()
             ->assertJsonPath('data.status', 'completed')
+            ->assertJsonPath('data.end_time', $endDeviceTime->toIso8601String())
             ->assertJsonPath('data.end_client_id', $endClientId);
 
         $attendance = Attendance::findOrFail($attendanceId);
         $this->assertSame(AttendanceStatus::Completed, $attendance->status);
-        $this->assertGreaterThanOrEqual(5300, $attendance->total_working_seconds);
-        $this->assertLessThanOrEqual(5500, $attendance->total_working_seconds);
+        $this->assertSame(4500, $attendance->total_working_seconds);
+        $this->assertSame($startDeviceTime->toIso8601String(), $attendance->start_device_recorded_at->toIso8601String());
+        $this->assertSame($endDeviceTime->toIso8601String(), $attendance->end_device_recorded_at->toIso8601String());
         $this->assertNotNull($attendance->start_photo_path);
         $this->assertNotNull($attendance->end_photo_path);
         Storage::disk(config('filesystems.default'))->assertExists($attendance->start_photo_path);

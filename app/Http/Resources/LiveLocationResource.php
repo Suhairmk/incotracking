@@ -42,7 +42,7 @@ class LiveLocationResource extends JsonResource
             'health' => $health,
             'stale_seconds' => $lastHeartbeat ? max(0, (int) $lastHeartbeat->diffInSeconds($now)) : null,
             'attendance' => $attendance ? [
-                'start_time' => $attendance->start_time?->toIso8601String(),
+                'start_time' => $attendance->workStartedAt()->toIso8601String(),
                 'total_distance_meters' => (int) $attendance->total_distance_meters,
                 'total_distance_km' => round($attendance->total_distance_meters / 1000, 3),
                 'visits_count' => (int) $attendance->visits_count,

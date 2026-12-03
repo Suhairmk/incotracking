@@ -25,8 +25,6 @@ class ReportService
                 'u.name as employee_name',
                 'u.profile_photo_path',
                 'a.work_date',
-                'a.start_time',
-                'a.end_time',
                 'a.start_latitude_e7',
                 'a.start_longitude_e7',
                 'a.end_latitude_e7',
@@ -42,7 +40,8 @@ class ReportService
                 'a.status',
             ])
             ->orderBy('u.name')
-            ->orderBy('a.start_time');
+            ->selectRaw('COALESCE(a.start_device_recorded_at, a.start_time) as start_time, COALESCE(a.end_device_recorded_at, a.end_time) as end_time')
+            ->orderBy('start_time');
     }
 
     public function attendanceQuery(
@@ -63,8 +62,6 @@ class ReportService
                 'u.employee_code',
                 'u.name as employee_name',
                 'a.work_date',
-                'a.start_time',
-                'a.end_time',
                 'a.start_latitude_e7',
                 'a.start_longitude_e7',
                 'a.end_latitude_e7',
@@ -81,7 +78,8 @@ class ReportService
                 'a.status',
             ])
             ->orderByDesc('a.work_date')
-            ->orderByDesc('a.start_time');
+            ->selectRaw('COALESCE(a.start_device_recorded_at, a.start_time) as start_time, COALESCE(a.end_device_recorded_at, a.end_time) as end_time')
+            ->orderByDesc('start_time');
     }
 
     public function distanceQuery(

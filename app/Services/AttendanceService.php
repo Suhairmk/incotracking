@@ -42,7 +42,7 @@ class AttendanceService
         }
 
         $now = CarbonImmutable::now('UTC');
-        $deviceRecordedAt = CarbonImmutable::parse($data['device_recorded_at'], 'UTC');
+        $deviceRecordedAt = CarbonImmutable::parse($data['device_recorded_at'], 'UTC')->utc();
 
         // The business work date follows the day the employee actually started
         // work on the device, so an offline start synchronized days later is
@@ -147,7 +147,7 @@ class AttendanceService
         }
 
         $serverNow = CarbonImmutable::now('UTC');
-        $deviceAt = CarbonImmutable::parse($data['device_recorded_at'], 'UTC');
+        $deviceAt = CarbonImmutable::parse($data['device_recorded_at'], 'UTC')->utc();
         $stored = $this->images->store(
             $photo,
             "attendance/{$employee->id}",
@@ -183,7 +183,7 @@ class AttendanceService
                     throw new ConflictHttpException('This attendance session has already ended.');
                 }
 
-                $startedAt = $locked->start_device_recorded_at ?? $locked->start_time;
+                $startedAt = $locked->workStartedAt();
                 $effectiveEnd = $deviceAt->lessThanOrEqualTo($serverNow->addMinutes(2))
                     ? $deviceAt
                     : $serverNow;
@@ -261,7 +261,7 @@ class AttendanceService
     {
         $startClientId = Str::upper($data['start_client_id']);
         $pauseClientId = Str::upper($data['pause_client_id']);
-        $deviceAt = CarbonImmutable::parse($data['device_recorded_at'], 'UTC');
+        $deviceAt = CarbonImmutable::parse($data['device_recorded_at'], 'UTC')->utc();
         $serverNow = CarbonImmutable::now('UTC');
 
         $attendance = $this->findOpenSession($employee, $startClientId);
@@ -299,7 +299,7 @@ class AttendanceService
     public function resume(User $employee, array $data): Attendance
     {
         $startClientId = Str::upper($data['start_client_id']);
-        $deviceAt = CarbonImmutable::parse($data['device_recorded_at'], 'UTC');
+        $deviceAt = CarbonImmutable::parse($data['device_recorded_at'], 'UTC')->utc();
         $serverNow = CarbonImmutable::now('UTC');
 
         $attendance = $this->findOpenSession($employee, $startClientId);

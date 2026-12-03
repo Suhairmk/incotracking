@@ -132,6 +132,16 @@ class Attendance extends Model
         return $this->isActive() && $this->paused_at !== null;
     }
 
+    public function workStartedAt(): CarbonInterface
+    {
+        return $this->start_device_recorded_at ?? $this->start_time;
+    }
+
+    public function workEndedAt(): ?CarbonInterface
+    {
+        return $this->end_device_recorded_at ?? $this->end_time;
+    }
+
     /**
      * Worked time at a reference moment, i.e. the elapsed span minus every
      * recorded break, including a break that is still open. Completed
@@ -143,12 +153,8 @@ class Attendance extends Model
             return (int) $this->total_working_seconds;
         }
 
-        $startedAt = $this->start_device_recorded_at ?? $this->start_time;
-        if (! $startedAt) {
-            return 0;
-        }
-
-        $reference = $this->end_time ?? $now;
+        $startedAt = $this->workStartedAt();
+        $reference = $this->workEndedAt() ?? $now;
         $span = max(0, (int) $startedAt->diffInSeconds($reference, false));
 
         $pausedSeconds = (int) $this->total_paused_seconds;

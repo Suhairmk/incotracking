@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Enums\LocationQuality;
 use App\Models\Attendance;
 use App\Models\LocationPoint;
 use App\Support\Geo;
@@ -12,10 +11,6 @@ use Illuminate\Support\Facades\DB;
 
 class DistanceCalculationService
 {
-    /**
-     * Process only points beyond the stored cursor. This is the normal path for
-     * a batch upload and avoids re-scanning a whole day's route.
-     */
     public function processIncremental(Attendance $attendance): void
     {
         $lock = Cache::lock("attendance:distance:{$attendance->id}", 60);
@@ -31,96 +26,14 @@ class DistanceCalculationService
         try {
             $attendance->refresh();
 
-            if ($attendance->distance_needs_recalc) {
-                return;
+            if (! $attendance->distance_needs_recalc) {
+                $this->updateDistance($attendance, false);
             }
-
-            $cursorAt = $attendance->last_processed_recorded_at;
-            $cursorId = (int) ($attendance->last_processed_point_id ?? 0);
-            $lastLat = $attendance->last_processed_latitude_e7;
-            $lastLng = $attendance->last_processed_longitude_e7;
-            $lastAt = $cursorAt;
-            $distance = (int) $attendance->total_distance_meters;
-            $lastLocationAt = $attendance->last_location_at;
-            $processed = 0;
-
-            LocationPoint::query()
-                ->where('attendance_id', $attendance->id)
-                ->where('quality_status', LocationQuality::Accepted->value)
-                ->when($cursorAt !== null, function ($query) use ($cursorAt, $cursorId) {
-                    $query->where(function ($q) use ($cursorAt, $cursorId) {
-                        $q->where('recorded_at', '>', $cursorAt)
-                            ->orWhere(function ($q2) use ($cursorAt, $cursorId) {
-                                $q2->where('recorded_at', '=', $cursorAt)
-                                    ->where('id', '>', $cursorId);
-                            });
-                    });
-                })
-                ->orderBy('recorded_at')
-                ->orderBy('id')
-                ->chunk(500, function ($points) use (
-                    &$distance,
-                    &$lastLat,
-                    &$lastLng,
-                    &$lastAt,
-                    &$lastLocationAt,
-                    &$processed
-                ) {
-                    foreach ($points as $point) {
-                        $processed++;
-
-                        if ($lastLat !== null && $lastLng !== null && $lastAt !== null) {
-                            $seconds = $lastAt->diffInSeconds($point->recorded_at, false);
-                            $meters = Geo::distanceMeters(
-                                (int) $lastLat,
-                                (int) $lastLng,
-                                $point->latitude_e7,
-                                $point->longitude_e7,
-                            );
-
-                            if ($this->isSegmentCountable($seconds, $meters)) {
-                                $distance += (int) round($meters);
-                            }
-                        }
-
-                        $lastLat = $point->latitude_e7;
-                        $lastLng = $point->longitude_e7;
-                        $lastAt = $point->recorded_at;
-
-                        if ($lastLocationAt === null || $point->recorded_at->gt($lastLocationAt)) {
-                            $lastLocationAt = $point->recorded_at;
-                        }
-                    }
-                });
-
-            $counts = $this->counts($attendance->id);
-            $lastPoint = LocationPoint::query()
-                ->where('attendance_id', $attendance->id)
-                ->where('quality_status', LocationQuality::Accepted->value)
-                ->orderByDesc('recorded_at')
-                ->orderByDesc('id')
-                ->first();
-
-            $attendance->forceFill([
-                'total_distance_meters' => $distance,
-                'accepted_points_count' => $counts['accepted'],
-                'rejected_points_count' => $counts['rejected'],
-                'last_location_at' => $lastLocationAt,
-                'last_processed_point_id' => $lastPoint?->id,
-                'last_processed_recorded_at' => $lastPoint?->recorded_at,
-                'last_processed_latitude_e7' => $lastPoint?->latitude_e7,
-                'last_processed_longitude_e7' => $lastPoint?->longitude_e7,
-                'last_processed_accuracy' => $lastPoint?->accuracy_meters,
-            ])->save();
         } finally {
             $lock->release();
         }
     }
 
-    /**
-     * Authoritative full-day recalculation. Called at work closure and when a
-     * late/out-of-order point invalidates the incremental cursor.
-     */
     public function recalculate(Attendance $attendance): Attendance
     {
         $lock = Cache::lock("attendance:distance:{$attendance->id}", 120);
@@ -128,72 +41,90 @@ class DistanceCalculationService
 
         try {
             $attendance->refresh();
-
-            $distance = 0;
-            $lastLat = null;
-            $lastLng = null;
-            $lastAt = null;
-            $lastLocationAt = null;
-            $lastPoint = null;
-
-            LocationPoint::query()
-                ->where('attendance_id', $attendance->id)
-                ->where('quality_status', LocationQuality::Accepted->value)
-                ->orderBy('recorded_at')
-                ->orderBy('id')
-                ->chunk(1000, function ($points) use (
-                    &$distance,
-                    &$lastLat,
-                    &$lastLng,
-                    &$lastAt,
-                    &$lastLocationAt,
-                    &$lastPoint
-                ) {
-                    foreach ($points as $point) {
-                        if ($lastLat !== null && $lastLng !== null && $lastAt !== null) {
-                            $seconds = $lastAt->diffInSeconds($point->recorded_at, false);
-                            $meters = Geo::distanceMeters(
-                                (int) $lastLat,
-                                (int) $lastLng,
-                                $point->latitude_e7,
-                                $point->longitude_e7,
-                            );
-
-                            if ($this->isSegmentCountable($seconds, $meters)) {
-                                $distance += (int) round($meters);
-                            }
-                        }
-
-                        $lastLat = $point->latitude_e7;
-                        $lastLng = $point->longitude_e7;
-                        $lastAt = $point->recorded_at;
-                        $lastPoint = $point;
-
-                        if ($lastLocationAt === null || $point->recorded_at->gt($lastLocationAt)) {
-                            $lastLocationAt = $point->recorded_at;
-                        }
-                    }
-                });
-
-            $counts = $this->counts($attendance->id);
-
-            $attendance->forceFill([
-                'total_distance_meters' => $distance,
-                'accepted_points_count' => $counts['accepted'],
-                'rejected_points_count' => $counts['rejected'],
-                'last_location_at' => $lastLocationAt,
-                'last_processed_point_id' => $lastPoint?->id,
-                'last_processed_recorded_at' => $lastPoint?->recorded_at,
-                'last_processed_latitude_e7' => $lastPoint?->latitude_e7,
-                'last_processed_longitude_e7' => $lastPoint?->longitude_e7,
-                'last_processed_accuracy' => $lastPoint?->accuracy_meters,
-                'distance_needs_recalc' => false,
-            ])->save();
+            $this->updateDistance($attendance, true);
 
             return $attendance->refresh();
         } finally {
             $lock->release();
         }
+    }
+
+    private function updateDistance(Attendance $attendance, bool $recalculate): void
+    {
+        $endedAt = $attendance->workEndedAt();
+        $points = LocationPoint::query()
+            ->where('attendance_id', $attendance->id)
+            ->accepted()
+            ->where('recorded_at', '>=', $attendance->workStartedAt()->format('Y-m-d H:i:s.v'))
+            ->when($endedAt !== null, fn ($query) => $query->where('recorded_at', '<=', $endedAt->format('Y-m-d H:i:s.v')));
+
+        $distance = $recalculate ? 0 : (int) $attendance->total_distance_meters;
+        $lastLocationAt = $recalculate ? null : $attendance->last_location_at;
+        $anchor = null;
+        if (! $recalculate && $attendance->last_processed_point_id !== null) {
+            $anchor = (clone $points)->find($attendance->last_processed_point_id);
+        }
+
+        if ($anchor !== null) {
+            $recordedAt = $anchor->recorded_at->format('Y-m-d H:i:s.v');
+            $anchorId = $anchor->id;
+            $points->where(function ($query) use ($recordedAt, $anchorId) {
+                $query->where('recorded_at', '>', $recordedAt)
+                    ->orWhere(function ($query) use ($recordedAt, $anchorId) {
+                        $query->where('recorded_at', '=', $recordedAt)->where('id', '>', $anchorId);
+                    });
+            });
+        }
+
+        $maxGapSeconds = (int) config('tracking.max_gap_minutes', 10) * 60;
+        foreach ($points->orderBy('recorded_at')->orderBy('id')->cursor() as $point) {
+            $lastLocationAt = $lastLocationAt?->gt($point->recorded_at) ? $lastLocationAt : $point->recorded_at;
+
+            $seconds = $anchor?->recorded_at->diffInSeconds($point->recorded_at, false);
+            if ($seconds === null || $seconds > $maxGapSeconds) {
+                $anchor = $point;
+
+                continue;
+            }
+
+            $meters = Geo::distanceMeters(
+                $anchor->latitude_e7,
+                $anchor->longitude_e7,
+                $point->latitude_e7,
+                $point->longitude_e7,
+            );
+
+            // Keep the anchor through short steps and GPS drift. Nearby fixes
+            // can then add up to enough displacement to count across uploads.
+            if (! $this->isSegmentCountable($seconds, $meters) || $this->isStationaryDrift($anchor, $point, $meters)) {
+                continue;
+            }
+
+            $distance += (int) round($meters);
+            $anchor = $point;
+        }
+
+        $counts = $this->counts($attendance->id);
+        $attendance->forceFill([
+            'total_distance_meters' => $distance,
+            'accepted_points_count' => $counts['accepted'],
+            'rejected_points_count' => $counts['rejected'],
+            'last_location_at' => $lastLocationAt,
+            'last_processed_point_id' => $anchor?->id,
+            'last_processed_recorded_at' => $anchor?->recorded_at,
+            'last_processed_latitude_e7' => $anchor?->latitude_e7,
+            'last_processed_longitude_e7' => $anchor?->longitude_e7,
+            'last_processed_accuracy' => $anchor?->accuracy_meters,
+            'distance_needs_recalc' => false,
+        ])->save();
+    }
+
+    private function isStationaryDrift(LocationPoint $anchor, LocationPoint $point, float $meters): bool
+    {
+        return $anchor->speed_cm_per_second !== null
+            && $point->speed_cm_per_second !== null
+            && max($anchor->speed_cm_per_second, $point->speed_cm_per_second) <= 50
+            && $meters <= max($anchor->accuracy_meters, $point->accuracy_meters);
     }
 
     public function markForRecalculation(Attendance $attendance): void

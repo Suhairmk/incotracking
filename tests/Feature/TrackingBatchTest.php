@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Attendance;
 use App\Models\EmployeeLiveLocation;
 use App\Models\User;
+use App\Services\DistanceCalculationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -96,6 +97,37 @@ class TrackingBatchTest extends TestCase
             'quality_status' => 'rejected',
             'rejection_reason' => 'poor_accuracy',
         ]);
+    }
+
+    public function test_short_steps_accumulate_across_uploads_without_counting_idle_drift(): void
+    {
+        $employee = User::factory()->create();
+        $base = now('UTC')->subMinutes(5)->startOfSecond();
+        $attendance = Attendance::factory()->create([
+            'employee_id' => $employee->id,
+            'start_time' => $base,
+            'start_device_recorded_at' => $base,
+        ]);
+        Sanctum::actingAs($employee);
+
+        $payload = ['start_client_id' => $attendance->start_client_id, 'tracking_state' => 'moving'];
+        $origin = [...$this->point(12.971, 77.594, $base, 20), 'speed_kmh' => 0];
+        $drift = [...$this->point(12.9711, 77.594, $base->copy()->addSeconds(5), 20), 'speed_kmh' => 0];
+        $shortStep = $this->point(12.97105, 77.594, $base->copy()->addSeconds(10)->setTimezone('Asia/Kolkata'), 8);
+        $nextStep = $this->point(12.9711, 77.594, $base->copy()->addSeconds(15), 8);
+
+        $this->postJson('/api/v1/employee/tracking/batch', [...$payload, 'points' => [$origin, $drift, $shortStep]])
+            ->assertOk()
+            ->assertJsonPath('data.accepted_count', 3);
+        $this->assertSame(0, $attendance->fresh()->total_distance_meters);
+        $this->assertDatabaseHas('location_points', [
+            'client_point_id' => $shortStep['client_point_id'],
+            'recorded_at' => $base->copy()->addSeconds(10)->toDateTimeString(),
+        ]);
+
+        $this->postJson('/api/v1/employee/tracking/batch', [...$payload, 'points' => [$nextStep]])->assertOk();
+        $this->assertSame(11, $attendance->fresh()->total_distance_meters);
+        $this->assertSame(11, app(DistanceCalculationService::class)->recalculate($attendance)->total_distance_meters);
     }
 
     public function test_employee_can_only_upload_to_own_attendance(): void
