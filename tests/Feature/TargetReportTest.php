@@ -7,6 +7,7 @@ use App\Models\Order;
 use App\Models\Product;
 use App\Models\Shop;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
@@ -214,6 +215,7 @@ class TargetReportTest extends TestCase
     {
         $this->placeOrder(11800, 'delivered', now()->toDateString());
         $this->placeOrder(23600, 'pending', now()->toDateString());
+        $this->placeOrder(59000, 'cancelled', now()->toDateString());
 
         Sanctum::actingAs($this->admin);
 
@@ -222,9 +224,10 @@ class TargetReportTest extends TestCase
             ->json('data');
 
         $mine = collect($byDay)->firstWhere('employee_id', $this->employee->id);
-        $this->assertSame(2, $mine['orders']);
+        $this->assertSame(3, $mine['orders']);
         $this->assertSame(1, $mine['delivered']);
         $this->assertSame(1, $mine['pending']);
+        $this->assertSame(1, $mine['cancelled']);
         $this->assertSame(30000, $mine['sales_paise']);
         $this->assertSame(35400, $mine['total_paise']);
 
@@ -234,8 +237,61 @@ class TargetReportTest extends TestCase
 
         $mineMonth = collect($byMonth)->firstWhere('employee_id', $this->employee->id);
         $this->assertSame(now()->format('Y-m'), $mineMonth['period']);
-        $this->assertSame(2, $mineMonth['orders']);
+        $this->assertSame(3, $mineMonth['orders']);
         $this->assertSame(35400, $mineMonth['total_paise']);
+    }
+
+    public function test_sales_today_and_in_a_date_range_are_scoped_by_creator(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-11-11 19:00:00', 'UTC'));
+        $today = '2026-11-12';
+        $yesterday = '2026-11-11';
+        $colleague = User::factory()->create();
+        $otherAdmin = User::factory()->admin()->create();
+
+        $makeOrder = fn (User $creator, int $total, string $day = '2026-11-12') => Order::factory()->create([
+            'shop_id' => $this->shop->id,
+            'employee_id' => $creator->id,
+            'business_date' => $day,
+            'total_paise' => $total,
+        ]);
+        $makeOrder($this->employee, 1895)->update(['status' => 'delivered']);
+        $makeOrder($this->employee, 3790);
+        $makeOrder($this->employee, 99999)->update(['status' => 'cancelled']);
+        $makeOrder($this->employee, 5000)->delete();
+        $makeOrder($this->employee, 2500, $yesterday);
+        $makeOrder($this->employee, 100000, '2026-11-10');
+        $makeOrder($colleague, 3000);
+        $makeOrder($this->admin, 1000);
+        $makeOrder($otherAdmin, 2000);
+
+        Sanctum::actingAs($this->employee);
+        $this->getJson('/api/v1/employee/reports/sales')->assertOk()
+            ->assertExactJson(['data' => [
+                'from' => $today,
+                'to' => $today,
+                'total_paise' => 5685,
+                'delivered_paise' => 1895,
+                'pending_paise' => 3790,
+                'order_count' => 2,
+            ]]);
+        $this->getJson("/api/v1/employee/reports/sales?from={$yesterday}&to={$today}")
+            ->assertOk()->assertJsonPath('data.total_paise', 8185);
+        $this->getJson("/api/v1/employee/reports/sales?employee_id={$colleague->id}")
+            ->assertUnprocessable()->assertJsonValidationErrors('employee_id');
+        $this->getJson('/api/v1/admin/reports/sales')->assertForbidden();
+
+        Sanctum::actingAs($this->admin);
+        $this->getJson('/api/v1/admin/reports/sales')
+            ->assertOk()->assertJsonPath('data.total_paise', 11685);
+        $this->getJson("/api/v1/admin/reports/sales?from={$yesterday}&to={$today}&employee_id={$this->employee->id}")
+            ->assertOk()->assertJsonPath('data.total_paise', 8185);
+        $this->getJson("/api/v1/admin/reports/sales?employee_id={$this->admin->id}")
+            ->assertOk()->assertJsonPath('data.total_paise', 1000);
+        $this->getJson('/api/v1/admin/reports/sales?from=2026-11-01&to=2026-11-02')
+            ->assertOk()->assertJsonPath('data.total_paise', 0)->assertJsonPath('data.order_count', 0);
+        $this->getJson("/api/v1/admin/reports/sales?from={$today}&to={$yesterday}")
+            ->assertUnprocessable()->assertJsonValidationErrors('to');
     }
 
     public function test_the_order_report_lists_orders_with_their_money_split(): void

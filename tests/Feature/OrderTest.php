@@ -12,6 +12,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -165,8 +166,9 @@ class OrderTest extends TestCase
         $this->assertDatabaseCount('notification_messages', 0);
     }
 
-    public function test_admin_deletion_hides_the_order_and_reverses_its_sale_without_reversing_receipts(): void
+    public function test_admin_deletion_permanently_removes_the_order_its_notification_and_its_sale(): void
     {
+        Queue::fake();
         $product = Product::factory()->create();
         $payload = $this->orderPayload([
             'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price_paise' => 1895]],
@@ -176,6 +178,8 @@ class OrderTest extends TestCase
         $this->deleteJson("/api/v1/admin/orders/{$id}")->assertForbidden();
 
         Sanctum::actingAs($this->admin);
+        $this->getJson('/api/v1/admin/notifications?status=pending')
+            ->assertOk()->assertJsonPath('data.0.data.order_id', $id);
         $this->postJson("/api/v1/admin/shops/{$this->shop->id}/credit", [
             'type' => 'receipt',
             'amount_paise' => 500,
@@ -184,9 +188,12 @@ class OrderTest extends TestCase
         $this->patchJson("/api/v1/admin/orders/{$id}/status", ['status' => 'delivered'])->assertOk();
         $this->deleteJson("/api/v1/admin/orders/{$id}")->assertOk();
         $this->deleteJson("/api/v1/admin/orders/{$id}")->assertOk();
-        $this->assertSoftDeleted('orders', ['id' => $id]);
-        $this->assertSoftDeleted('shop_credit_entries', ['order_id' => $id]);
+        $this->assertDatabaseMissing('orders', ['id' => $id]);
+        $this->assertDatabaseMissing('order_items', ['order_id' => $id]);
+        $this->assertDatabaseCount('shop_credit_entries', 1);
+        $this->assertDatabaseCount('notification_messages', 0);
         $this->assertSame(-500, $this->shop->fresh()->credit_balance_paise);
+        $this->getJson('/api/v1/admin/notifications?status=pending')->assertOk()->assertJsonCount(0, 'data');
         $this->getJson('/api/v1/admin/orders')->assertOk()->assertJsonCount(0, 'data');
         $this->getJson('/api/v1/admin/reports/orders')->assertOk()->assertJsonCount(0, 'data');
         $this->getJson('/api/v1/admin/reports/order-counts')->assertOk()->assertJsonCount(0, 'data');
@@ -194,7 +201,117 @@ class OrderTest extends TestCase
         Sanctum::actingAs($this->employee);
         $this->getJson('/api/v1/employee/orders')->assertOk()->assertJsonCount(0, 'data');
         $this->postJson('/api/v1/employee/orders', $payload)->assertStatus(410);
-        $this->assertDatabaseCount('orders', 1);
+        $this->assertDatabaseCount('orders', 0);
+    }
+
+    public function test_an_upgrade_purges_old_deleted_orders_and_their_notifications(): void
+    {
+        Queue::fake();
+        $product = Product::factory()->create();
+        $payload = $this->orderPayload([
+            'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price_paise' => 1895]],
+        ]);
+        Sanctum::actingAs($this->employee);
+        $id = $this->postJson('/api/v1/employee/orders', $payload)->assertCreated()->json('data.id');
+        Order::query()->findOrFail($id)->delete();
+        $message = NotificationMessage::query()->firstOrFail();
+        $message->update(['data' => [...$message->data, 'order_id' => (string) $id]]);
+        $unrelated = NotificationMessage::create([
+            'user_id' => $this->admin->id,
+            'title' => 'Visit',
+            'body' => 'Keep this',
+            'data' => ['type' => 'visit', 'order_id' => $id],
+            'status' => 'pending',
+        ]);
+
+        $migration = require database_path('migrations/2026_12_03_091421_purge_previously_deleted_orders.php');
+        $migration->up();
+
+        $this->assertDatabaseMissing('orders', ['id' => $id]);
+        $this->assertDatabaseMissing('notification_messages', ['id' => $message->id]);
+        $this->assertDatabaseHas('notification_messages', ['id' => $unrelated->id]);
+        $this->assertSame(0, $this->shop->fresh()->credit_balance_paise);
+        $this->postJson('/api/v1/employee/orders', $payload)->assertGone();
+    }
+
+    public function test_the_creator_and_admin_can_edit_a_placed_order_and_update_its_sale(): void
+    {
+        $original = Product::factory()->create(['name' => 'Original label']);
+        $extra = Product::factory()->create();
+        $removed = Product::factory()->create();
+        Sanctum::actingAs($this->employee);
+        $placed = $this->postJson('/api/v1/employee/orders', $this->orderPayload([
+            'items' => [
+                ['product_id' => $original->id, 'quantity' => 1, 'unit_price_paise' => 1895],
+                ['product_id' => $removed->id, 'quantity' => 1, 'unit_price_paise' => 3000],
+            ],
+        ]))->assertCreated();
+        $id = $placed->json('data.id');
+        $lineId = $placed->json('data.items.0.id');
+        $original->update(['name' => 'Renamed in the catalogue', 'price_paise' => 2900]);
+
+        Sanctum::actingAs($this->admin);
+        $this->postJson("/api/v1/admin/shops/{$this->shop->id}/credit", [
+            'type' => 'receipt',
+            'amount_paise' => 500,
+            'entry_date' => now()->toDateString(),
+        ])->assertCreated();
+
+        $edit = [
+            'revision' => $placed->json('data.revision'),
+            'notes' => 'Updated delivery instructions',
+            'items' => [
+                ['id' => $lineId, 'product_id' => $original->id, 'quantity' => 3, 'free_quantity' => 2, 'unit_price_paise' => 1800],
+                ['product_id' => $extra->id, 'quantity' => 2, 'unit_price_paise' => 250],
+            ],
+        ];
+
+        Sanctum::actingAs(User::factory()->create());
+        $this->putJson("/api/v1/employee/orders/{$id}", $edit)->assertForbidden();
+
+        Sanctum::actingAs($this->employee);
+        $this->putJson("/api/v1/employee/orders/{$id}", [
+            ...$edit,
+            'items' => [[...$edit['items'][0], 'product_id' => $removed->id]],
+        ])->assertUnprocessable()->assertJsonValidationErrors('items');
+        $this->assertSame(4395, $this->shop->fresh()->credit_balance_paise);
+
+        $this->putJson("/api/v1/employee/orders/{$id}", $edit)->assertOk()
+            ->assertJsonPath('data.order_number', $placed->json('data.order_number'))
+            ->assertJsonPath('data.employee.id', $this->employee->id)
+            ->assertJsonPath('data.revision', 2)
+            ->assertJsonPath('data.notes', $edit['notes'])
+            ->assertJsonPath('data.total_paise', 5900)
+            ->assertJsonPath('data.subtotal_paise', 5000)
+            ->assertJsonPath('data.tax_paise', 900)
+            ->assertJsonPath('data.items.0.id', $lineId)
+            ->assertJsonPath('data.items.0.product_name', 'Original label')
+            ->assertJsonPath('data.items.0.free_quantity', 2);
+        $this->assertDatabaseMissing('order_items', ['id' => $placed->json('data.items.1.id')]);
+        $this->assertSame(5400, $this->shop->fresh()->credit_balance_paise);
+
+        Sanctum::actingAs($this->admin);
+        $this->patchJson("/api/v1/admin/orders/{$id}/status", ['status' => 'delivered'])->assertOk();
+        $this->putJson("/api/v1/admin/orders/{$id}", $edit)->assertConflict();
+        $edit['revision'] = 2;
+        $edit['items'] = [[...$edit['items'][0], 'quantity' => 4]];
+        $this->putJson("/api/v1/admin/orders/{$id}", $edit)->assertOk()
+            ->assertJsonPath('data.status', 'delivered')
+            ->assertJsonPath('data.total_paise', 7200);
+        $this->assertDatabaseCount('shop_credit_entries', 2);
+        $this->assertSame(6700, $this->shop->fresh()->credit_balance_paise);
+    }
+
+    public function test_a_cancelled_order_cannot_be_edited(): void
+    {
+        $order = Order::factory()->cancelled()->create(['employee_id' => $this->employee->id]);
+        $product = Product::factory()->create();
+
+        Sanctum::actingAs($this->employee);
+        $this->putJson("/api/v1/employee/orders/{$order->id}", [
+            'revision' => 1,
+            'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price_paise' => 1895]],
+        ])->assertConflict();
     }
 
     public function test_the_quoted_1895_paise_is_the_bill_and_an_old_surcharge_can_be_corrected(): void

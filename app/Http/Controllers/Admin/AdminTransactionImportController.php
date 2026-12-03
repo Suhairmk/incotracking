@@ -55,10 +55,7 @@ class AdminTransactionImportController extends Controller
      */
     public function commit(Request $request): JsonResponse
     {
-        // Validation guarantees the shape; the raw rows are handed over below
-        // so the shop details the preview carried (area, phone, GSTIN, the
-        // existing id) survive — `validated()` drops unlisted keys.
-        $request->validate([
+        $validated = $request->validate([
             'rows' => ['required', 'array', 'min:1'],
             'rows.*.shop' => ['required', 'array'],
             'rows.*.shop.name' => ['required', 'string', 'max:120'],
@@ -66,6 +63,7 @@ class AdminTransactionImportController extends Controller
             'rows.*.shop.area' => ['nullable', 'string', 'max:120'],
             'rows.*.shop.phone' => ['nullable', 'string', 'max:30'],
             'rows.*.shop.gst_number' => ['nullable', 'string', 'max:20'],
+            'rows.*.shop.last_transaction_details' => ['nullable', 'string', 'max:2000'],
             'rows.*.shop.is_visible_to_field' => ['nullable', 'boolean'],
             'rows.*.deleted' => ['sometimes', 'boolean'],
             'rows.*.is_visible_to_field' => ['sometimes', 'boolean'],
@@ -76,10 +74,16 @@ class AdminTransactionImportController extends Controller
             'rows.*.entries.*.type' => ['required', 'string', 'max:16'],
             'rows.*.entries.*.amount_paise' => ['required', 'integer', 'not_in:0'],
             'rows.*.entries.*.entry_date' => ['required', 'date_format:Y-m-d'],
+            'rows.*.entries.*.reference' => ['nullable', 'string', 'max:64'],
+            'rows.*.entries.*.details' => ['nullable', 'string', 'max:500'],
+            'rows.*.entries.*.invoice_number' => ['nullable', 'string', 'max:120'],
+            'rows.*.entries.*.billing_date' => ['nullable', 'date_format:Y-m-d'],
+            'rows.*.entries.*.delayed_days' => ['nullable', 'integer', 'between:0,99999'],
+            'rows.*.entries.*.last_transaction_details' => ['nullable', 'string', 'max:2000'],
         ]);
 
         try {
-            $result = $this->importer->commit(['rows' => $request->input('rows', [])], $request->user());
+            $result = $this->importer->commit($validated, $request->user());
         } catch (RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
@@ -87,6 +91,7 @@ class AdminTransactionImportController extends Controller
         $this->logger->log('admin.credit_imported', $request->user(), null, [
             'shops_created' => $result['shops_created'],
             'entries_created' => $result['entries_created'],
+            'entries_updated' => $result['entries_updated'],
             'entries_skipped' => $result['entries_skipped'],
         ]);
 

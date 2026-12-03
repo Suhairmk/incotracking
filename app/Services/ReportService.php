@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Enums\OrderStatus;
 use App\Enums\UserRole;
 use App\Models\MonthlySalesTarget;
 use App\Models\User;
@@ -324,6 +325,32 @@ class ReportService
             ->orderByDesc('o.id');
     }
 
+    /** @return array{from: string, to: string, total_paise: int, delivered_paise: int, pending_paise: int, order_count: int} */
+    public function salesSummary(string $from, string $to, ?int $creatorId): array
+    {
+        $statuses = DB::table('orders')
+            ->whereNull('deleted_at')
+            ->whereBetween('business_date', [$from, $to])
+            ->whereIn('status', [OrderStatus::Delivered->value, OrderStatus::Pending->value])
+            ->when($creatorId, fn (Builder $query, int $id) => $query->where('employee_id', $id))
+            ->selectRaw('status, SUM(total_paise) AS total_paise, COUNT(*) AS order_count')
+            ->groupBy('status')
+            ->get()
+            ->keyBy('status');
+
+        $delivered = $statuses->get(OrderStatus::Delivered->value);
+        $pending = $statuses->get(OrderStatus::Pending->value);
+
+        return [
+            'from' => $from,
+            'to' => $to,
+            'total_paise' => (int) ($delivered->total_paise ?? 0) + (int) ($pending->total_paise ?? 0),
+            'delivered_paise' => (int) ($delivered->total_paise ?? 0),
+            'pending_paise' => (int) ($pending->total_paise ?? 0),
+            'order_count' => (int) ($delivered->order_count ?? 0) + (int) ($pending->order_count ?? 0),
+        ];
+    }
+
     /**
      * Order volume per employee for a date range, grouped by day or by
      * month. Delivered orders are counted separately so a report can show
@@ -357,9 +384,9 @@ class ReportService
                  SUM(o.status = 'delivered') AS delivered,
                  SUM(o.status = 'pending') AS pending,
                  SUM(o.status = 'cancelled') AS cancelled,
-                 COALESCE(SUM(o.subtotal_paise), 0) AS sales_paise,
-                 COALESCE(SUM(o.tax_paise), 0) AS tax_paise,
-                 COALESCE(SUM(o.total_paise), 0) AS total_paise"
+                 SUM(CASE WHEN o.status IN ('pending', 'delivered') THEN o.subtotal_paise ELSE 0 END) AS sales_paise,
+                 SUM(CASE WHEN o.status IN ('pending', 'delivered') THEN o.tax_paise ELSE 0 END) AS tax_paise,
+                 SUM(CASE WHEN o.status IN ('pending', 'delivered') THEN o.total_paise ELSE 0 END) AS total_paise"
             )
             ->orderBy('period')
             ->orderBy('employee_name');

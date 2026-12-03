@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\UserRole;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -28,6 +29,7 @@ class Shop extends Model
         'notes',
         'gst_number',
         'credit_balance_paise',
+        'credit_last_transaction_details',
         'is_visible_to_field',
         'latitude_e7',
         'longitude_e7',
@@ -78,14 +80,12 @@ class Shop extends Model
     }
 
     /**
-     * The author of a new shop joins its access list immediately, so a shop
-     * is never orphaned: what the directory rules read is exactly what the
-     * administrator sees on the access screen.
+     * A field staff member who adds a shop can open it immediately.
      */
     protected static function booted(): void
     {
         static::created(function (Shop $shop): void {
-            if ($shop->created_by !== null) {
+            if ($shop->creator()->where('role', UserRole::Employee->value)->exists()) {
                 $shop->staff()->attach($shop->created_by);
             }
         });

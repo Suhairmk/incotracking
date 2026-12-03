@@ -329,6 +329,7 @@ class AdminReportController extends Controller
                 'from' => $from,
                 'to' => $to,
                 'group_by' => $groupBy,
+                'total' => $rows->count(),
             ],
         ]);
     }

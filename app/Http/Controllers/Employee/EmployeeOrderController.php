@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Employee;
 use App\Enums\OrderStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Employee\StoreOrderRequest;
+use App\Http\Requests\Employee\UpdateOrderRequest;
 use App\Http\Resources\OrderResource;
 use App\Models\Order;
 use App\Models\Product;
@@ -76,54 +77,77 @@ class EmployeeOrderController extends Controller
         $actor = $request->user();
 
         $clientOrderId = strtoupper($data['client_order_id']);
-        $order = Order::withTrashed()->where('client_order_id', $clientOrderId)->first();
+        $order = Order::query()->where('client_order_id', $clientOrderId)->first();
         $created = false;
 
         if ($order === null) {
+            $this->ensureOrderUploadWasNotDeleted($clientOrderId);
             // Only a shop this executive may actually see can be ordered
             // from. Checked here rather than in the request so a retried
             // offline upload still lands after the shop was hidden.
             $this->authorize('view', Shop::query()->findOrFail($data['shop_id']));
 
             try {
-                $order = DB::transaction(fn (): Order => $this->insertOrder($data, $actor->id));
+                $order = DB::transaction(function () use ($data, $actor, $clientOrderId, $notifications): Order {
+                    $order = $this->insertOrder($data, $actor->id);
+                    // The original insert and deletion may both have finished since the first lookup.
+                    $this->ensureOrderUploadWasNotDeleted($clientOrderId, lock: true);
+                    if (! $actor->isAdmin()) {
+                        $this->notifyOrderPlaced($order, $notifications);
+                    }
+
+                    return $order;
+                }, 3);
                 $created = true;
-            } catch (UniqueConstraintViolationException) {
+            } catch (UniqueConstraintViolationException $exception) {
                 // A concurrent retry of the same upload won the race.
-                $order = Order::withTrashed()->where('client_order_id', $clientOrderId)->firstOrFail();
+                $order = Order::query()->where('client_order_id', $clientOrderId)->first();
+                if ($order === null) {
+                    $this->ensureOrderUploadWasNotDeleted($clientOrderId);
+                    throw $exception;
+                }
             }
         }
 
-        if (! $created) {
-            abort_if($order->employee_id !== $actor->id, 409, 'This order ID is already in use.');
-            abort_if($order->trashed(), 410, 'An administrator deleted this order.');
-        }
-
-        if ($created && ! $actor->isAdmin()) {
-            $notifications->notifyAdmins(
-                'New order '.$order->order_number,
-                sprintf(
-                    '%s placed an order for %s — ₹%s (GST included) · %d item%s.',
-                    $order->employee?->name ?? 'An executive',
-                    $order->shop?->name ?? 'a shop',
-                    number_format($order->total_paise / 100, 2, '.', ','),
-                    $order->items()->count(),
-                    $order->items()->count() === 1 ? '' : 's',
-                ),
-                [
-                    'type' => 'order',
-                    'order_id' => $order->id,
-                    'order_number' => $order->order_number,
-                    'shop_id' => $order->shop_id,
-                    'total_paise' => $order->total_paise,
-                ],
-            );
-        }
+        abort_if(! $created && $order->employee_id !== $actor->id, 409, 'This order ID is already in use.');
 
         return response()->json([
             'data' => new OrderResource($order->load(self::RELATIONS)),
             'message' => $created ? 'Order placed.' : 'Order already recorded.',
         ], $created ? 201 : 200);
+    }
+
+    private function ensureOrderUploadWasNotDeleted(string $clientOrderId, bool $lock = false): void
+    {
+        $deleted = DB::table('deleted_order_uploads')
+            ->where('client_order_hash', hash('sha256', $clientOrderId))
+            ->when($lock, fn ($query) => $query->lockForUpdate())
+            ->first(['order_id']);
+        abort_if($deleted !== null, 410, 'An administrator deleted this order.');
+    }
+
+    private function notifyOrderPlaced(Order $order, NotificationService $notifications): void
+    {
+        $itemCount = $order->items()->count();
+
+        $notifications->notifyAdmins(
+            'New order '.$order->order_number,
+            sprintf(
+                '%s placed an order for %s — ₹%s (GST included) · %d item%s.',
+                $order->employee?->name ?? 'An executive',
+                $order->shop?->name ?? 'a shop',
+                number_format($order->total_paise / 100, 2, '.', ','),
+                $itemCount,
+                $itemCount === 1 ? '' : 's',
+            ),
+            [
+                'type' => 'order',
+                'order_id' => $order->id,
+                'order_number' => $order->order_number,
+                'shop_id' => $order->shop_id,
+                'total_paise' => $order->total_paise,
+            ],
+        );
     }
 
     public function show(Request $request, Order $order): JsonResponse
@@ -132,6 +156,34 @@ class EmployeeOrderController extends Controller
 
         return response()->json([
             'data' => new OrderResource($order->load(self::RELATIONS)),
+        ]);
+    }
+
+    public function update(UpdateOrderRequest $request, Order $order): JsonResponse
+    {
+        $data = $request->validated();
+        $order = DB::transaction(function () use ($order, $data): Order {
+            $saved = Order::query()->lockForUpdate()->findOrFail($order->id);
+            abort_if($saved->status === OrderStatus::Cancelled, 409, 'Cancelled orders cannot be edited.');
+            abort_if($saved->revision !== (int) $data['revision'], 409, 'This order has changed. Reopen it to get the latest details.');
+
+            Shop::query()->lockForUpdate()->findOrFail($saved->shop_id);
+            $this->saveItemsAndTotals($saved, $data['items'], $saved->tax_rate_bp ?? 0);
+            $saved->update([
+                'revision' => $saved->revision + 1,
+                'notes' => filled($data['notes'] ?? null) ? trim($data['notes']) : null,
+            ]);
+
+            $this->orderSales($saved)->get()->each(
+                fn (ShopCreditEntry $entry) => $entry->update(['amount_paise' => $saved->total_paise]),
+            );
+
+            return $saved;
+        }, 3);
+
+        return response()->json([
+            'data' => new OrderResource($order->load(self::RELATIONS)),
+            'message' => 'Order updated.',
         ]);
     }
 
@@ -225,10 +277,7 @@ class EmployeeOrderController extends Controller
      */
     private function insertOrder(array $data, int $employeeId): Order
     {
-        $products = Product::query()
-            ->whereIn('id', array_column($data['items'], 'product_id'))
-            ->get()
-            ->keyBy('id');
+        Shop::query()->lockForUpdate()->findOrFail($data['shop_id']);
 
         $order = Order::create([
             'client_order_id' => strtoupper($data['client_order_id']),
@@ -246,49 +295,9 @@ class EmployeeOrderController extends Controller
                 ->toDateString(),
         ]);
 
-        $rateBp = Tax::ORDER_RATE_BP;
-        $total = 0;
-        $tax = 0;
-
-        foreach ($data['items'] as $line) {
-            $product = $products->get((int) $line['product_id']);
-
-            if ($product === null) {
-                // Deleted between validation and write: fail the whole order
-                // rather than record a line nobody can attribute.
-                throw ValidationException::withMessages([
-                    'items' => 'A product in this order no longer exists.',
-                ]);
-            }
-
-            $quantity = (int) $line['quantity'];
-            $unitPrice = (int) $line['unit_price_paise'];
-            $gross = $quantity * $unitPrice;
-            $lineTax = Tax::includedLineTax($gross, $rateBp);
-            $lineTotal = $gross - $lineTax;
-            $total += $gross;
-            $tax += $lineTax;
-
-            $order->items()->create([
-                'product_id' => $product->id,
-                'product_name' => $product->name,
-                'unit' => $product->unit,
-                'unit_price_paise' => $unitPrice,
-                'quantity' => $quantity,
-                'free_quantity' => (int) ($line['free_quantity'] ?? 0),
-                'line_total_paise' => $lineTotal,
-                'line_tax_paise' => $lineTax,
-                'tax_rate_bp' => $rateBp,
-            ]);
-        }
-
+        $this->saveItemsAndTotals($order, $data['items'], Tax::ORDER_RATE_BP);
         $order->update([
-            'total_paise' => $total,
-            'subtotal_paise' => $total - $tax,
-            'tax_paise' => $tax,
-            'tax_rate_bp' => $rateBp,
-            // Built from the auto-increment id, so it is unique without a
-            // sequence table and still sorts chronologically.
+            // Built from the auto-increment id so it is unique without a sequence table.
             'order_number' => sprintf(
                 'ORD-%s-%06d',
                 str_replace('-', '', BusinessTime::today()),
@@ -296,9 +305,8 @@ class EmployeeOrderController extends Controller
             ),
         ]);
 
-        // A new order is a credit sale for the shop: record the full amount
-        // owed (GST included) against it, dated by the business day. Existing
-        // pre-rollout orders are deliberately never backfilled.
+        // A new order adds a sale at the full GST-inclusive amount. Legacy orders
+        // without a linked sale do not get one retroactively when edited.
         ShopCreditEntry::create([
             'shop_id' => $order->shop_id,
             'type' => ShopCreditEntry::TYPE_SALE,
@@ -312,6 +320,75 @@ class EmployeeOrderController extends Controller
         ]);
 
         return $order->fresh();
+    }
+
+    /**
+     * @param  list<array{product_id: int, quantity: int, unit_price_paise: int, free_quantity?: int, id?: int}>  $lines
+     */
+    private function saveItemsAndTotals(Order $order, array $lines, int $rateBp): void
+    {
+        $existingItems = $order->items()->get()->keyBy('id');
+        $newLines = array_filter($lines, fn (array $line): bool => ! isset($line['id']));
+        $products = Product::query()->whereIn('id', array_column($newLines, 'product_id'))
+            ->get(['id', 'name', 'unit'])->keyBy('id');
+        $keptIds = [];
+        $total = 0;
+        $tax = 0;
+
+        foreach ($lines as $line) {
+            $productId = (int) $line['product_id'];
+            $item = isset($line['id']) ? $existingItems->get((int) $line['id']) : null;
+            if (isset($line['id']) && $item?->product_id !== $productId) {
+                throw ValidationException::withMessages(['items' => 'A line does not match an item on this order.']);
+            }
+
+            $quantity = (int) $line['quantity'];
+            $unitPrice = (int) $line['unit_price_paise'];
+            $gross = $quantity * $unitPrice;
+            $lineTax = Tax::includedLineTax($gross, $rateBp);
+            $total += $gross;
+            $tax += $lineTax;
+
+            $attributes = [
+                'unit_price_paise' => $unitPrice,
+                'quantity' => $quantity,
+                'free_quantity' => (int) ($line['free_quantity'] ?? $item?->free_quantity ?? 0),
+                'line_total_paise' => $gross - $lineTax,
+                'line_tax_paise' => $lineTax,
+                'tax_rate_bp' => $rateBp,
+            ];
+
+            if ($item !== null) {
+                $item->update($attributes);
+                $keptIds[] = $item->id;
+
+                continue;
+            }
+
+            $product = $products->get($productId);
+            if ($product === null) {
+                throw ValidationException::withMessages(['items' => 'A product in this order no longer exists.']);
+            }
+
+            $order->items()->create([
+                ...$attributes,
+                'product_id' => $product->id,
+                'product_name' => $product->name,
+                'unit' => $product->unit,
+            ]);
+        }
+
+        $removedIds = $existingItems->except($keptIds)->modelKeys();
+        if ($removedIds !== []) {
+            $order->items()->whereKey($removedIds)->delete();
+        }
+
+        $order->update([
+            'total_paise' => $total,
+            'subtotal_paise' => $total - $tax,
+            'tax_paise' => $tax,
+            'tax_rate_bp' => $rateBp,
+        ]);
     }
 
     protected function changeStatus(Order $order, User $actor, OrderStatus $target): Order
@@ -345,15 +422,26 @@ class EmployeeOrderController extends Controller
         return $order;
     }
 
-    protected function withdrawOrderSale(Order $order): void
+    protected function withdrawOrderSale(Order $order, bool $permanently = false): void
     {
         Shop::query()->lockForUpdate()->findOrFail($order->shop_id);
 
-        ShopCreditEntry::query()
+        $sales = $this->orderSales($order);
+        if ($permanently) {
+            $sales->withTrashed()->get()->each(fn (ShopCreditEntry $entry) => $entry->forceDelete());
+
+            return;
+        }
+
+        $sales->get()->each(fn (ShopCreditEntry $entry) => $entry->delete());
+    }
+
+    /** @return Builder<ShopCreditEntry> */
+    private function orderSales(Order $order): Builder
+    {
+        return ShopCreditEntry::query()
             ->where('order_id', $order->id)
             ->where('source', ShopCreditEntry::SOURCE_ORDER)
-            ->where('type', ShopCreditEntry::TYPE_SALE)
-            ->get()
-            ->each(fn (ShopCreditEntry $entry) => $entry->delete());
+            ->where('type', ShopCreditEntry::TYPE_SALE);
     }
 }

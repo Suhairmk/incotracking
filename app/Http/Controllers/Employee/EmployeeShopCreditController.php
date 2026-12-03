@@ -7,6 +7,7 @@ use App\Models\Shop;
 use App\Models\ShopCreditEntry;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Validation\Rule;
 
 /**
@@ -33,11 +34,18 @@ class EmployeeShopCreditController extends Controller
             'type' => ['nullable', Rule::in(array_keys(ShopCreditEntry::typeLabels()))],
         ]);
 
+        $isAdmin = $request->user()->isAdmin();
         $query = $shop->creditEntries()
-            ->with(['order:id,order_number,status', 'creator:id,name'])
-            ->when($validated['type'] ?? null, fn ($q, string $type) => $q->where('type', $type));
+            ->when(! $isAdmin, fn ($query) => $query->where(
+                fn ($visible) => $visible
+                    ->where(fn ($manual) => $manual->whereNull('order_id')->where('source', '!=', ShopCreditEntry::SOURCE_ORDER))
+                    ->orWhereHas('order', fn ($order) => $order->where('employee_id', $request->user()->id)),
+            ))
+            ->with(['order:id,order_number,status', 'creator:id,name']);
 
-        $paginator = $query->paginate((int) ($validated['per_page'] ?? 50));
+        $visibleCount = $isAdmin ? null : (clone $query)->reorder()->count();
+        $paginator = $query->when($validated['type'] ?? null, fn ($q, string $type) => $q->where('type', $type))
+            ->paginate((int) ($validated['per_page'] ?? 50));
 
         $totals = ShopCreditEntry::query()
             ->where('shop_id', $shop->id)
@@ -61,6 +69,9 @@ class EmployeeShopCreditController extends Controller
                 'debit_paise' => (int) $totals->debit_paise,
                 'credit_paise' => (int) $totals->credit_paise,
                 'entries' => (int) $totals->entries,
+                'history_limited' => $visibleCount !== null && $visibleCount < (int) $totals->entries,
+                'can_edit' => $request->user()->can('updateCredit', $shop),
+                'last_transaction_details' => $shop->credit_last_transaction_details,
             ],
         ]);
     }
@@ -79,6 +90,7 @@ class EmployeeShopCreditController extends Controller
             'entry_date' => ['required', 'date_format:Y-m-d'],
             'reference' => ['nullable', 'string', 'max:64'],
             'details' => ['nullable', 'string', 'max:500'],
+            ...$this->billingRules(),
         ]);
 
         // A debit must be positive and a credit negative: the sign carries
@@ -92,6 +104,7 @@ class EmployeeShopCreditController extends Controller
             'entry_date' => $validated['entry_date'],
             'reference' => $validated['reference'] ?? null,
             'details' => $validated['details'] ?? null,
+            ...Arr::only($validated, ShopCreditEntry::BILLING_FIELDS),
             'source' => ShopCreditEntry::SOURCE_MANUAL,
             'created_by' => $request->user()->id,
         ]);
@@ -112,6 +125,8 @@ class EmployeeShopCreditController extends Controller
         $this->authorize('updateCredit', $entry->shop);
 
         if ($entry->isSystemGenerated()) {
+            $this->authorize('view', $entry->order ?? abort(404));
+
             return response()->json([
                 'message' => 'This entry follows an order and cannot be edited.',
             ], 422);
@@ -123,6 +138,7 @@ class EmployeeShopCreditController extends Controller
             'entry_date' => ['sometimes', 'date_format:Y-m-d'],
             'reference' => ['nullable', 'string', 'max:64'],
             'details' => ['nullable', 'string', 'max:500'],
+            ...$this->billingRules(),
         ]);
 
         $type = $validated['type'] ?? $entry->type;
@@ -131,6 +147,7 @@ class EmployeeShopCreditController extends Controller
             'entry_date' => $validated['entry_date'] ?? $entry->entry_date->toDateString(),
             'reference' => $validated['reference'] ?? $entry->reference,
             'details' => $validated['details'] ?? $entry->details,
+            ...Arr::only($validated, ShopCreditEntry::BILLING_FIELDS),
         ];
 
         if (array_key_exists('amount_paise', $validated)) {
@@ -154,6 +171,8 @@ class EmployeeShopCreditController extends Controller
         $this->authorize('updateCredit', $entry->shop);
 
         if ($entry->isSystemGenerated()) {
+            $this->authorize('view', $entry->order ?? abort(404));
+
             return response()->json([
                 'message' => 'This entry follows an order and cannot be deleted.',
             ], 422);
@@ -183,9 +202,17 @@ class EmployeeShopCreditController extends Controller
         return $debit ? $magnitude : -$magnitude;
     }
 
-    /**
-     * @return array<string, mixed>
-     */
+    private function billingRules(): array
+    {
+        return [
+            'invoice_number' => ['nullable', 'string', 'max:120'],
+            'billing_date' => ['nullable', 'date_format:Y-m-d'],
+            'delayed_days' => ['nullable', 'integer', 'between:0,99999'],
+            'last_transaction_details' => ['nullable', 'string', 'max:2000'],
+        ];
+    }
+
+    /** @return array<string, mixed> */
     protected function formatEntry(ShopCreditEntry $entry): array
     {
         return [
@@ -197,6 +224,10 @@ class EmployeeShopCreditController extends Controller
             'entry_date' => $entry->entry_date?->toDateString(),
             'reference' => $entry->reference,
             'details' => $entry->details,
+            'invoice_number' => $entry->invoice_number,
+            'billing_date' => $entry->billing_date?->toDateString(),
+            'delayed_days' => $entry->delayed_days,
+            'last_transaction_details' => $entry->last_transaction_details,
             'order_id' => $entry->order_id,
             'order_number' => $entry->order?->order_number,
             'order_status' => $entry->order?->status?->value,

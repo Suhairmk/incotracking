@@ -7,6 +7,7 @@ use App\Models\ShopCreditEntry;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Arr;
 use Laravel\Sanctum\Sanctum;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -211,6 +212,67 @@ class CreditImportTest extends TestCase
             'credit-ledger-',
             (string) $response->headers->get('Content-Disposition')
         );
+    }
+
+    public function test_resync_backfills_billing_details_without_duplicating_shops_or_balances(): void
+    {
+        Sanctum::actingAs($this->admin);
+        $workbook = $this->statementRows();
+        $workbook[7][5] = 16;
+        $workbook[7][9] = null;
+        $workbook[7][10] = 'Receipt 187 Dated : 23-Nov-2026 Amt :: 7932.00';
+        $workbook[13][9] = null;
+        $workbook[13][10] = 'Sales Return 14 Dated : 02-Nov-2026 Amt :: 20220.00';
+        $workbook[13][8] = 7900;
+
+        $preview = fn () => $this->post('/api/v1/admin/credit-import/preview', [
+            'file' => $this->workbookFile($workbook),
+        ], ['Accept' => 'application/json'])->assertOk();
+
+        $first = $preview()->json('data.rows');
+        $legacy = collect($first)->map(function (array $row): array {
+            unset($row['shop']['last_transaction_details']);
+            $row['entries'] = array_map(fn (array $entry) => Arr::except($entry, ShopCreditEntry::BILLING_FIELDS), $row['entries']);
+
+            return $row;
+        })->all();
+
+        $this->postJson('/api/v1/admin/credit-import/commit', ['rows' => $legacy])
+            ->assertOk()->assertJsonPath('data.entries_created', 5);
+        $shop = Shop::query()->where('name', 'A T ASSOCIATES')->sole();
+        $shop->update(['name' => 'A  T ASSOCIATES']);
+        $saleId = $shop->creditEntries()->sole()->id;
+
+        $this->travel(1)->days();
+        $second = $preview()
+            ->assertJsonPath('data.rows.0.shop.existing_id', $shop->id)
+            ->assertJsonPath('data.rows.0.entries.0.invoice_number', '26-27/INCO/285')
+            ->assertJsonPath('data.rows.0.entries.0.billing_date', '2026-11-16')
+            ->assertJsonPath('data.rows.0.entries.0.delayed_days', 16)
+            ->assertJsonPath('data.rows.1.entries.2.already_imported', true)
+            ->json('data.rows');
+        $second[0]['shop']['existing_id'] = null;
+
+        $this->postJson('/api/v1/admin/credit-import/commit', ['rows' => $second])
+            ->assertOk()
+            ->assertJsonPath('data.shops_created', 0)
+            ->assertJsonPath('data.entries_created', 0)
+            ->assertJsonPath('data.entries_updated', 3);
+
+        $this->assertDatabaseCount('shops', 3);
+        $this->assertDatabaseCount('shop_credit_entries', 5);
+        $this->assertDatabaseHas('shop_credit_entries', [
+            'id' => $saleId,
+            'amount_paise' => 619900,
+            'invoice_number' => '26-27/INCO/285',
+            'delayed_days' => 16,
+            'last_transaction_details' => 'Receipt 187 Dated : 23-Nov-2026 Amt :: 7932.00',
+        ]);
+        $this->assertDatabaseHas('shops', [
+            'name' => 'ACON ELECTRICALS',
+            'credit_last_transaction_details' => 'Sales Return 14 Dated : 02-Nov-2026 Amt :: 20220.00',
+            'credit_balance_paise' => 790000,
+        ]);
     }
 
     public function test_only_administrators_may_import_or_export(): void

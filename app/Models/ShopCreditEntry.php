@@ -30,6 +30,8 @@ class ShopCreditEntry extends Model
 
     public const SOURCE_IMPORT = 'import';
 
+    public const BILLING_FIELDS = ['invoice_number', 'billing_date', 'delayed_days', 'last_transaction_details'];
+
     protected $fillable = [
         'shop_id',
         'type',
@@ -37,6 +39,7 @@ class ShopCreditEntry extends Model
         'entry_date',
         'reference',
         'details',
+        ...self::BILLING_FIELDS,
         'order_id',
         'source',
         'created_by',
@@ -47,6 +50,8 @@ class ShopCreditEntry extends Model
         return [
             'amount_paise' => 'integer',
             'entry_date' => 'date',
+            'billing_date' => 'date',
+            'delayed_days' => 'integer',
         ];
     }
 

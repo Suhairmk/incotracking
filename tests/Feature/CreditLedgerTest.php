@@ -184,10 +184,12 @@ class CreditLedgerTest extends TestCase
         ShopCreditEntry::factory()->sale(250000)->create([
             'shop_id' => $otherShop->id,
             'order_id' => null,
+            'source' => ShopCreditEntry::SOURCE_MANUAL,
         ]);
         ShopCreditEntry::factory()->sale(90000)->create([
             'shop_id' => $this->shop->id,
             'order_id' => null,
+            'source' => ShopCreditEntry::SOURCE_MANUAL,
         ]);
 
         Sanctum::actingAs($this->employee);
@@ -200,6 +202,63 @@ class CreditLedgerTest extends TestCase
         // Another executive's shop is off limits: 403 from the policy.
         $this->getJson('/api/v1/employee/shops/'.$otherShop->id.'/credit')
             ->assertStatus(403);
+    }
+
+    public function test_staff_only_see_their_own_order_rows_in_a_shared_shop_ledger(): void
+    {
+        $mine = $this->placeOrder(100000);
+        $other = User::factory()->create();
+        $order = Order::factory()->create(['employee_id' => $other->id, 'shop_id' => $this->shop->id]);
+        $privateEntry = ShopCreditEntry::factory()->sale(25000)->create([
+            'shop_id' => $this->shop->id,
+            'order_id' => $order->id,
+        ]);
+
+        $this->getJson("/api/v1/employee/shops/{$this->shop->id}/credit")
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.order_id', $mine->id)
+            ->assertJsonPath('meta.history_limited', true)
+            ->assertJsonPath('meta.balance_paise', 125000);
+        $this->putJson("/api/v1/employee/credit/{$privateEntry->id}", ['amount_paise' => 1])->assertForbidden();
+        $this->deleteJson("/api/v1/employee/credit/{$privateEntry->id}")->assertForbidden();
+
+        Sanctum::actingAs($this->admin);
+        $this->getJson("/api/v1/admin/shops/{$this->shop->id}/credit")
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('meta.history_limited', false);
+    }
+
+    public function test_billing_details_can_be_added_edited_and_cleared_from_a_credit_entry(): void
+    {
+        Sanctum::actingAs($this->employee);
+        $base = "/api/v1/employee/shops/{$this->shop->id}/credit";
+        $id = $this->postJson($base, [
+            'type' => 'sale',
+            'amount_paise' => 619900,
+            'entry_date' => '2026-12-02',
+            'invoice_number' => '26-27/INCO/285',
+            'billing_date' => '2026-11-16',
+            'delayed_days' => 0,
+            'last_transaction_details' => 'Receipt 187',
+        ])->assertCreated()
+            ->assertJsonPath('data.invoice_number', '26-27/INCO/285')
+            ->assertJsonPath('data.billing_date', '2026-11-16')
+            ->assertJsonPath('data.delayed_days', 0)
+            ->json('data.id');
+
+        $this->putJson("/api/v1/employee/credit/{$id}", [
+            'billing_date' => null,
+            'delayed_days' => 16,
+        ])->assertOk()
+            ->assertJsonPath('data.billing_date', null)
+            ->assertJsonPath('data.invoice_number', '26-27/INCO/285')
+            ->assertJsonPath('data.delayed_days', 16);
+
+        $this->getJson($base)->assertOk()
+            ->assertJsonPath('data.0.last_transaction_details', 'Receipt 187')
+            ->assertJsonPath('meta.balance_paise', 619900);
     }
 
     public function test_an_executive_cannot_edit_the_ledger_of_a_colleagues_shop(): void

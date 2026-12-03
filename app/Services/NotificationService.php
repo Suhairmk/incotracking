@@ -22,7 +22,7 @@ class NotificationService
             'status' => 'pending',
         ]);
 
-        SendPushNotification::dispatch($message->id);
+        SendPushNotification::dispatch($message->id)->afterCommit();
 
         return $message;
     }

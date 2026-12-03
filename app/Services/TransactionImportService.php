@@ -7,8 +7,11 @@ use App\Models\ShopCreditEntry;
 use App\Models\User;
 use App\Support\BusinessTime;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -62,9 +65,7 @@ class TransactionImportService
             );
         }
 
-        $knownShops = Shop::query()
-            ->get(['id', 'name', 'location_name', 'phone', 'gst_number'])
-            ->keyBy(fn (Shop $shop): string => $this->normaliseName($shop->name));
+        $knownShops = Shop::query()->get(['id', 'name', 'location_name', 'gst_number'])->keyBy('id');
 
         // One pass over what is already imported, so the preview can grey out
         // transactions a previous import already wrote.
@@ -100,8 +101,8 @@ class TransactionImportService
 
     /**
      * Saves the confirmed preview: creates new shops, applies the staff and
-     * visibility decisions, then appends every transaction that is not
-     * already in the ledger (re-importing the same statement is a no-op).
+     * visibility decisions, then inserts new transactions and refreshes
+     * billing details on matching imports.
      *
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
@@ -113,8 +114,18 @@ class TransactionImportService
             throw new RuntimeException('There is nothing to import.');
         }
 
+        return DB::transaction(fn (): array => $this->commitRows($rows, $actor), 3);
+    }
+
+    private function commitRows(array $rows, User $actor): array
+    {
+        // Resolve against the current directory and serialize competing imports.
+        $knownShops = Shop::query()->orderBy('id')->lockForUpdate()
+            ->get(['id', 'name', 'location_name', 'gst_number'])->keyBy('id');
         $createdShops = 0;
         $createdEntries = 0;
+        $updatedEntries = 0;
+        $updatedShopDetails = 0;
         $skippedEntries = 0;
         $assignedShops = 0;
 
@@ -124,7 +135,7 @@ class TransactionImportService
             }
 
             $shopData = is_array($row['shop'] ?? null) ? $row['shop'] : [];
-            $shop = $this->resolveShop($shopData, $actor, $createdShops);
+            $shop = $this->resolveShop($shopData, $actor, $knownShops, $createdShops);
 
             if ($shop === null) {
                 throw new RuntimeException('A row is missing its shop name.');
@@ -137,8 +148,18 @@ class TransactionImportService
                 $assignedShops++;
             }
 
-            if (array_key_exists('is_visible_to_field', $row)) {
-                $shop->update(['is_visible_to_field' => (bool) $row['is_visible_to_field']]);
+            $shopChanges = Arr::only($row, ['is_visible_to_field']) + array_filter(
+                Arr::only($shopData, ['is_visible_to_field']),
+                fn ($value): bool => $value !== null,
+            );
+            if (filled($shopData['last_transaction_details'] ?? null)) {
+                $shopChanges['credit_last_transaction_details'] = $shopData['last_transaction_details'];
+            }
+            if ($shop->fill($shopChanges)->isDirty()) {
+                if ($shop->isDirty('credit_last_transaction_details')) {
+                    $updatedShopDetails++;
+                }
+                $shop->save();
             }
 
             foreach (($row['entries'] ?? []) as $entry) {
@@ -157,20 +178,33 @@ class TransactionImportService
                 }
 
                 $reference = filled($entry['reference'] ?? null) ? (string) $entry['reference'] : null;
+                $billing = array_filter(
+                    Arr::only($entry, ShopCreditEntry::BILLING_FIELDS),
+                    fn ($value): bool => filled($value),
+                );
 
-                // Same statement imported twice? Match on the identity of the
-                // transaction rather than a client-supplied id.
-                $duplicate = ShopCreditEntry::query()
+                $statementAdjustment = $this->isStatementAdjustment($type, $reference);
+                $matching = ShopCreditEntry::query()
                     ->where('shop_id', $shop->id)
                     ->where('type', $type)
                     ->where('amount_paise', $amount)
-                    ->where('entry_date', (string) ($entry['entry_date'] ?? ''))
-                    ->when($reference !== null, fn ($query) => $query->where('reference', $reference))
-                    ->when($reference === null, fn ($query) => $query->whereNull('reference'))
-                    ->exists();
+                    ->where('reference', $reference)
+                    ->when(
+                        $statementAdjustment,
+                        fn ($query) => $query->where('source', ShopCreditEntry::SOURCE_IMPORT),
+                        fn ($query) => $query->where('entry_date', $entry['entry_date']),
+                    )
+                    ->orderByRaw('CASE WHEN source = ? THEN 0 ELSE 1 END', [ShopCreditEntry::SOURCE_IMPORT])
+                    ->oldest('id')
+                    ->first();
 
-                if ($duplicate) {
-                    $skippedEntries++;
+                if ($matching !== null) {
+                    if ($matching->source === ShopCreditEntry::SOURCE_IMPORT && $matching->fill($billing)->isDirty()) {
+                        $matching->save();
+                        $updatedEntries++;
+                    } else {
+                        $skippedEntries++;
+                    }
 
                     continue;
                 }
@@ -182,6 +216,7 @@ class TransactionImportService
                     'entry_date' => (string) ($entry['entry_date'] ?? BusinessTime::today()),
                     'reference' => $reference,
                     'details' => filled($entry['details'] ?? null) ? (string) $entry['details'] : null,
+                    ...$billing,
                     'source' => ShopCreditEntry::SOURCE_IMPORT,
                     'created_by' => $actor->id,
                 ]);
@@ -193,14 +228,18 @@ class TransactionImportService
         return [
             'shops_created' => $createdShops,
             'entries_created' => $createdEntries,
+            'entries_updated' => $updatedEntries,
             'entries_skipped' => $skippedEntries,
             'shops_assigned' => $assignedShops,
+            'shop_details_updated' => $updatedShopDetails,
             'message' => sprintf(
-                '%d transaction%s imported across %d new shop%s.',
+                '%d entries added, %d updated, %d unchanged. %d new shop%s, %d shop summaries updated.',
                 $createdEntries,
-                $createdEntries === 1 ? '' : 's',
+                $updatedEntries,
+                $skippedEntries,
                 $createdShops,
-                $createdShops === 1 ? '' : 's'
+                $createdShops === 1 ? '' : 's',
+                $updatedShopDetails,
             ),
         ];
     }
@@ -221,11 +260,12 @@ class TransactionImportService
         $ledger->fromArray([[
             'Shop', 'Area', 'Type', 'Date', 'Reference', 'Details',
             'Debit (INR)', 'Credit (INR)', 'Outstanding (INR)', 'Source',
+            'Invoice number', 'Billing date', 'Delayed days', 'Last transaction details',
         ]]);
 
         $summary = $spreadsheet->createSheet();
         $summary->setTitle('Outstanding');
-        $summary->fromArray([['Shop', 'Area', 'Phone', 'Outstanding (INR)', 'Debits (INR)', 'Credits (INR)', 'Transactions']]);
+        $summary->fromArray([['Shop', 'Area', 'Phone', 'Outstanding (INR)', 'Debits (INR)', 'Credits (INR)', 'Transactions', 'Last transaction details']]);
 
         $rowIndex = 2;
         foreach ($shops as $shop) {
@@ -252,6 +292,10 @@ class TransactionImportService
                 $ledger->setCellValue('H'.$rowIndex, $entry->amount_paise < 0 ? abs($entry->amount_paise) / 100 : null);
                 $ledger->setCellValue('I'.$rowIndex, $balance / 100);
                 $ledger->setCellValue('J'.$rowIndex, $entry->source);
+                $ledger->setCellValueExplicit('K'.$rowIndex, $entry->invoice_number, DataType::TYPE_STRING);
+                $ledger->setCellValue('L'.$rowIndex, $entry->billing_date?->toDateString());
+                $ledger->setCellValue('M'.$rowIndex, $entry->delayed_days);
+                $ledger->setCellValueExplicit('N'.$rowIndex, $entry->last_transaction_details, DataType::TYPE_STRING);
                 $rowIndex++;
             }
 
@@ -270,12 +314,13 @@ class TransactionImportService
             $summary->setCellValue('E'.$rowIndex, $debits / 100);
             $summary->setCellValue('F'.$rowIndex, $credits / 100);
             $summary->setCellValue('G'.$rowIndex, $entries->count());
+            $summary->setCellValueExplicit('H'.$rowIndex, $shop->credit_last_transaction_details, DataType::TYPE_STRING);
         }
 
-        foreach ([$ledger, $summary] as $sheet) {
-            $sheet->getStyle('A1:J1')->getFont()->setBold(true);
+        foreach ([[$ledger, 'N'], [$summary, 'H']] as [$sheet, $lastColumn]) {
+            $sheet->getStyle('A1:'.$lastColumn.'1')->getFont()->setBold(true);
             $sheet->freezePane('A2');
-            foreach (range('A', 'J') as $column) {
+            foreach (range('A', $lastColumn) as $column) {
                 $sheet->getColumnDimension($column)->setAutoSize(true);
             }
         }
@@ -312,6 +357,7 @@ class TransactionImportService
                 'vouchers' => [],
                 'balance' => null,
                 'paid' => null,
+                'last_transaction_details' => null,
             ];
 
             $cursor = $index + 2;
@@ -321,6 +367,7 @@ class TransactionImportService
                 if ($first === 'Total') {
                     $block['balance'] = $this->number($rows[$cursor]['I'] ?? null);
                     $block['paid'] = $this->number($rows[$cursor]['H'] ?? null);
+                    $block['last_transaction_details'] = $this->lastTransaction($rows[$cursor]['K'] ?? null);
                     break;
                 }
 
@@ -346,14 +393,15 @@ class TransactionImportService
 
     /**
      * @param  array<string, mixed>  $block
-     * @param  Collection<string, Shop>  $knownShops
+     * @param  Collection<int, Shop>  $knownShops
      * @param  array<string, true>  $alreadyThere
      * @return array<string, mixed>
      */
     private function formatBlock(array $block, $knownShops, array $alreadyThere): array
     {
         $name = $this->partyName($block['header']);
-        $existing = $knownShops->get($this->normaliseName($name));
+        $gstNumber = $this->gstinOrNull($block['phone_or_gstin']);
+        $existing = $this->matchShop($knownShops, $name, $block['area'], $gstNumber);
         $shopId = $existing?->id;
 
         $entries = [];
@@ -366,6 +414,14 @@ class TransactionImportService
             $reference = $this->text($voucher['D'] ?? null) ?: null;
             $typeLabel = $this->text($voucher['C'] ?? null);
             $type = $this->typeOf($typeLabel);
+            $isSale = $type === ShopCreditEntry::TYPE_SALE;
+            $billing = [
+                'invoice_number' => $isSale ? $reference : null,
+                'billing_date' => $isSale ? $date : null,
+            ];
+            $delayedDays = filter_var($voucher['F'] ?? null, FILTER_VALIDATE_INT, [
+                'options' => ['min_range' => 0, 'max_range' => 99999],
+            ]);
 
             if ($amount > 0) {
                 $signed = in_array($type, self::DEBIT_TYPES, true) ? $amount : -$amount;
@@ -379,6 +435,11 @@ class TransactionImportService
                     $reference,
                     $typeLabel !== '' ? $typeLabel : null,
                     $alreadyThere,
+                    [
+                        ...$billing,
+                        'delayed_days' => $delayedDays === false ? null : $delayedDays,
+                        'last_transaction_details' => $this->lastTransaction($voucher['K'] ?? null),
+                    ],
                 );
             }
 
@@ -396,6 +457,7 @@ class TransactionImportService
                     $reference,
                     'Paid against '.$typeLabel.($reference !== null ? ' '.$reference : ''),
                     $alreadyThere,
+                    $billing,
                 );
             }
         }
@@ -429,7 +491,8 @@ class TransactionImportService
                 'name' => $name,
                 'area' => $block['area'],
                 'phone' => $this->phoneOrNull($block['phone_or_gstin']),
-                'gst_number' => $this->gstinOrNull($block['phone_or_gstin']),
+                'gst_number' => $gstNumber,
+                'last_transaction_details' => $block['last_transaction_details'],
                 'is_new' => $existing === null,
                 'balance_paise' => $declared,
             ],
@@ -453,6 +516,7 @@ class TransactionImportService
         ?string $reference,
         ?string $details,
         array $alreadyThere,
+        array $billing = [],
     ): array {
         $key = $this->entryKey($shopId, $type, $amountPaise, $date, $reference);
 
@@ -462,19 +526,29 @@ class TransactionImportService
             'entry_date' => $date,
             'reference' => $reference,
             'details' => $details,
+            ...$billing,
             'already_imported' => isset($alreadyThere[$key]),
         ];
     }
 
     private function entryKey(?int $shopId, string $type, int $amountPaise, ?string $date, ?string $reference): string
     {
+        if ($this->isStatementAdjustment($type, $reference)) {
+            $date = null;
+        }
+
         return implode('|', [$shopId ?? 0, $type, $amountPaise, $date ?? '', $reference ?? '']);
+    }
+
+    private function isStatementAdjustment(string $type, ?string $reference): bool
+    {
+        return $type === ShopCreditEntry::TYPE_ADJUSTMENT && $reference === 'STATEMENT-ADJ';
     }
 
     /**
      * @param  array<string, mixed>  $shopData
      */
-    private function resolveShop(array $shopData, User $actor, int &$createdShops): ?Shop
+    private function resolveShop(array $shopData, User $actor, Collection $knownShops, int &$createdShops): ?Shop
     {
         $name = trim((string) ($shopData['name'] ?? ''));
         if ($name === '') {
@@ -482,15 +556,10 @@ class TransactionImportService
         }
 
         if (! empty($shopData['existing_id'])) {
-            $shop = Shop::query()->find((int) $shopData['existing_id']);
-            if ($shop !== null) {
-                return $shop;
-            }
+            return $knownShops->get((int) $shopData['existing_id']);
         }
 
-        $match = Shop::query()
-            ->whereRaw('UPPER(name) = ?', [mb_strtoupper($name)])
-            ->first();
+        $match = $this->matchShop($knownShops, $name, $shopData['area'] ?? '', $shopData['gst_number'] ?? null);
 
         if ($match !== null) {
             return $match;
@@ -498,7 +567,7 @@ class TransactionImportService
 
         $createdShops++;
 
-        return Shop::create([
+        $shop = Shop::create([
             'created_by' => $actor->id,
             'name' => Str::limit($name, 120),
             'type' => Shop::TYPE_SHOP,
@@ -512,6 +581,29 @@ class TransactionImportService
             'longitude_e7' => 0,
             'is_visible_to_field' => (bool) ($shopData['is_visible_to_field'] ?? true),
         ]);
+        $knownShops->put($shop->id, $shop);
+
+        return $shop;
+    }
+
+    private function matchShop(Collection $knownShops, string $name, string $area, ?string $gstNumber): ?Shop
+    {
+        $key = $this->normaliseName($name);
+        $matches = $knownShops->filter(fn (Shop $shop): bool => $this->normaliseName($shop->name) === $key);
+        if ($matches->isEmpty() && filled($gstNumber)) {
+            $matches = $knownShops->filter(fn (Shop $shop): bool => strcasecmp($shop->gst_number ?? '', $gstNumber) === 0);
+        }
+        if ($matches->count() <= 1) {
+            return $matches->first();
+        }
+
+        $areaKey = $this->normaliseName($area);
+        $areaMatches = $matches->filter(fn (Shop $shop): bool => $this->normaliseName($shop->location_name) === $areaKey);
+        if ($areaMatches->count() === 1) {
+            return $areaMatches->first();
+        }
+
+        throw new RuntimeException('Multiple shops match "'.$name.'". Correct the matching shop names or areas in the directory before syncing.');
     }
 
     /**
@@ -545,6 +637,13 @@ class TransactionImportService
         return trim(preg_replace('/\s+/', ' ', (string) $value) ?? '');
     }
 
+    private function lastTransaction(mixed $value): ?string
+    {
+        $text = $this->text($value);
+
+        return $text === '' ? null : Str::limit($text, 2000, '');
+    }
+
     private function number(mixed $value): float
     {
         if (is_numeric($value)) {
@@ -574,7 +673,7 @@ class TransactionImportService
 
     private function normaliseName(string $name): string
     {
-        return mb_strtoupper(trim(preg_replace('/\s+/', ' ', $name) ?? ''));
+        return mb_strtoupper(trim(preg_replace('/\s+/u', ' ', $name) ?? $name));
     }
 
     /**

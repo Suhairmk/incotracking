@@ -3,10 +3,10 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Employee\EmployeeShopController;
+use App\Http\Requests\Employee\StoreShopRequest;
 use App\Http\Resources\ShopResource;
 use App\Models\Shop;
 use App\Models\User;
-use App\Rules\ValidWhatsAppNumber;
 use App\Services\ActivityLogger;
 use App\Support\WhatsAppNumber;
 use Illuminate\Http\JsonResponse;
@@ -66,25 +66,21 @@ class AdminShopController extends EmployeeShopController
         ]);
     }
 
-    /**
-     * The administrator's correction for one shop: the WhatsApp number.
-     *
-     * Executives edit their shops in full through the field form; this
-     * endpoint exists so an administrator can fill in the number a shop
-     * recorded before the field existed, or one that arrived through the
-     * bulk Excel import, without gaining the power to rewrite the rest of
-     * the entry.
-     */
-    public function update(Request $request, Shop $shop): JsonResponse
+    public function update(StoreShopRequest $request, Shop $shop): JsonResponse
     {
+        if (! $request->isWhatsAppOnlyUpdate()) {
+            $response = parent::update($request, $shop);
+            $this->logger->log('admin.shop_updated', $request->user(), $shop, [
+                'fields' => array_keys($request->validated()),
+            ]);
+
+            return $response;
+        }
+
         $this->authorize('update', $shop);
 
-        $validated = $request->validate([
-            'whatsapp_number' => ['required', 'string', 'max:20', new ValidWhatsAppNumber],
-        ]);
-
         $shop->update([
-            'whatsapp_number' => WhatsAppNumber::normalize($validated['whatsapp_number']),
+            'whatsapp_number' => WhatsAppNumber::normalize($request->validated('whatsapp_number')),
         ]);
 
         $this->logger->log('admin.shop_updated', $request->user(), $shop, [

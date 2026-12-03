@@ -29,6 +29,7 @@ use App\Http\Controllers\Employee\EmployeeShopCreditController;
 use App\Http\Controllers\Employee\EmployeeTrackingController;
 use App\Http\Controllers\Employee\EmployeeVisitController;
 use App\Http\Controllers\PhotoController;
+use App\Http\Controllers\SalesReportController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
@@ -110,9 +111,11 @@ Route::prefix('v1')->group(function () {
             Route::post('orders', [EmployeeOrderController::class, 'store'])
                 ->middleware('throttle:uploads');
             Route::get('orders/{order}', [EmployeeOrderController::class, 'show']);
+            Route::put('orders/{order}', [EmployeeOrderController::class, 'update']);
             Route::patch('orders/{order}/status', [EmployeeOrderController::class, 'updateStatus']);
 
             Route::get('performance', EmployeePerformanceController::class);
+            Route::get('reports/sales', SalesReportController::class);
 
             Route::post('device-token', [DeviceTokenController::class, 'store']);
             Route::delete('device-token', [DeviceTokenController::class, 'destroy']);
@@ -146,6 +149,8 @@ Route::prefix('v1')->group(function () {
             Route::get('visits/{visit}', [AdminVisitController::class, 'show']);
 
             Route::get('shops', [AdminShopController::class, 'index']);
+            Route::get('shops/gst-check', [AdminShopController::class, 'gstCheck']);
+            Route::post('shops', [AdminShopController::class, 'store']);
             Route::get('shops/{shop}', [AdminShopController::class, 'show']);
             Route::put('shops/{shop}', [AdminShopController::class, 'update']);
             Route::delete('shops/{shop}', [AdminShopController::class, 'destroy']);
@@ -169,14 +174,16 @@ Route::prefix('v1')->group(function () {
             Route::get('orders', [AdminOrderController::class, 'index']);
             Route::post('orders', [AdminOrderController::class, 'store']);
             Route::get('orders/{order}', [AdminOrderController::class, 'show']);
+            Route::put('orders/{order}', [AdminOrderController::class, 'update']);
             Route::patch('orders/{order}/status', [AdminOrderController::class, 'updateStatus']);
-            Route::delete('orders/{order}', [AdminOrderController::class, 'destroy'])->withTrashed();
+            Route::delete('orders/{order}', [AdminOrderController::class, 'destroy'])->whereNumber('order');
 
             Route::get('reports/daily', [AdminReportController::class, 'daily']);
             Route::get('reports/attendance', [AdminReportController::class, 'attendance']);
             Route::get('reports/distance', [AdminReportController::class, 'distance']);
             Route::get('reports/visits', [AdminReportController::class, 'visits']);
             Route::get('reports/orders', [AdminReportController::class, 'orders']);
+            Route::get('reports/sales', SalesReportController::class);
             Route::get('reports/order-counts', [AdminReportController::class, 'orderCounts']);
 
             Route::get('targets', [AdminTargetController::class, 'index']);

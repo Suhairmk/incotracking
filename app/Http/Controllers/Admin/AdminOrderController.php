@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Employee\EmployeeOrderController;
 use App\Http\Resources\OrderResource;
+use App\Models\NotificationMessage;
 use App\Models\Order;
 use App\Services\ActivityLogger;
 use Illuminate\Http\JsonResponse;
@@ -18,20 +19,28 @@ use Illuminate\Support\Facades\DB;
  */
 class AdminOrderController extends EmployeeOrderController
 {
-    public function destroy(Request $request, Order $order, ActivityLogger $logger): JsonResponse
+    public function destroy(Request $request, int $order, ActivityLogger $logger): JsonResponse
     {
-        $this->authorize('delete', $order);
-
         DB::transaction(function () use ($request, $order, $logger): void {
-            $saved = Order::withTrashed()->lockForUpdate()->findOrFail($order->id);
-            if ($saved->trashed()) {
+            $saved = Order::withTrashed()->lockForUpdate()->find($order);
+            if ($saved === null) {
+                abort_unless(DB::table('deleted_order_uploads')->where('order_id', $order)->exists(), 404);
+
                 return;
             }
 
-            $this->withdrawOrderSale($saved);
-            $saved->delete();
+            $this->authorize('delete', $saved);
+            $this->withdrawOrderSale($saved, permanently: true);
+            NotificationMessage::query()->where('data->type', 'order')
+                ->whereIn('data->order_id', [$saved->id, (string) $saved->id])
+                ->delete();
+            DB::table('deleted_order_uploads')->insert([
+                'client_order_hash' => hash('sha256', $saved->client_order_id),
+                'order_id' => $saved->id,
+            ]);
+            $saved->forceDelete();
             $logger->log('order.deleted', $request->user(), $saved, ['order_number' => $saved->order_number]);
-        });
+        }, 3);
 
         return response()->json(['message' => 'Order deleted.']);
     }

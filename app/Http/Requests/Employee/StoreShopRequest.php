@@ -17,6 +17,18 @@ class StoreShopRequest extends FormRequest
 
     public function rules(): array
     {
+        $numberOnly = $this->isWhatsAppOnlyUpdate();
+        $whatsappNumber = [
+            $this->isMethod('POST') || $numberOnly ? 'required' : 'nullable',
+            'string',
+            'max:20',
+            new ValidWhatsAppNumber,
+        ];
+
+        if ($numberOnly) {
+            return ['whatsapp_number' => $whatsappNumber];
+        }
+
         return [
             'name' => ['required', 'string', 'max:120'],
             'type' => ['required', Rule::in([Shop::TYPE_SHOP, Shop::TYPE_DEALER])],
@@ -28,12 +40,7 @@ class StoreShopRequest extends FormRequest
             // when an existing entry is edited, because shops recorded
             // before this field existed (and the bulk Excel import) must
             // stay editable without being blocked.
-            'whatsapp_number' => [
-                $this->isMethod('POST') ? 'required' : 'nullable',
-                'string',
-                'max:20',
-                new ValidWhatsAppNumber,
-            ],
+            'whatsapp_number' => $whatsappNumber,
             'notes' => ['nullable', 'string', 'max:2000'],
             // Optional: an unregistered shop or dealer is still listed. Only
             // the shape and checksum are checked — never a lookup, and never
@@ -43,5 +50,15 @@ class StoreShopRequest extends FormRequest
             'longitude' => ['required', 'numeric', 'between:-180,180'],
             'accuracy_meters' => ['nullable', 'numeric', 'between:0,65535'],
         ];
+    }
+
+    public function isWhatsAppOnlyUpdate(): bool
+    {
+        return $this->isMethod('PUT')
+            && $this->user()?->isAdmin()
+            && ! $this->hasAny([
+                'name', 'type', 'location_name', 'address', 'phone', 'notes',
+                'gst_number', 'latitude', 'longitude', 'accuracy_meters',
+            ]);
     }
 }

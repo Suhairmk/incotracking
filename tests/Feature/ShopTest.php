@@ -12,6 +12,60 @@ class ShopTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_admin_adds_and_edits_a_shop_and_assigned_staff_can_update_its_gps_pin(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $staff = User::factory()->create();
+        $payload = [
+            'name' => 'Market Tools',
+            'type' => 'shop',
+            'location_name' => 'Kochi',
+            'whatsapp_number' => '9845012345',
+            'gst_number' => '27AAPFU0939F1ZV',
+            'latitude' => 9.97,
+            'longitude' => 76.29,
+            'accuracy_meters' => 12,
+        ];
+
+        Sanctum::actingAs($admin);
+        $shopId = $this->postJson('/api/v1/admin/shops', $payload)
+            ->assertCreated()
+            ->assertJsonPath('data.created_by.id', $admin->id)
+            ->assertJsonPath('data.latitude', 9.97)
+            ->assertJsonPath('data.accuracy_meters', 12)
+            ->assertJsonPath('data.is_visible_to_field', true)
+            ->json('data.id');
+        $this->assertDatabaseMissing('shop_employee_access', ['shop_id' => $shopId, 'employee_id' => $admin->id]);
+
+        $adminUrl = "/api/v1/admin/shops/{$shopId}";
+        $updated = [...$payload, 'name' => 'Market Tools East', 'latitude' => 9.975, 'longitude' => 76.295];
+        $this->putJson($adminUrl, $updated)
+            ->assertOk()
+            ->assertJsonPath('data.name', 'Market Tools East')
+            ->assertJsonPath('data.latitude', 9.975);
+        $this->getJson('/api/v1/admin/shops/gst-check?gst_number='.$payload['gst_number'])
+            ->assertOk()
+            ->assertJsonPath('data.duplicates.0.id', $shopId);
+
+        Sanctum::actingAs($staff);
+        $fieldUrl = "/api/v1/employee/shops/{$shopId}";
+        $fieldEdit = [...$updated, 'phone' => '9845011111', 'longitude' => 76.298, 'accuracy_meters' => null];
+        $this->putJson($fieldUrl, $fieldEdit)->assertForbidden();
+
+        Sanctum::actingAs($admin);
+        $this->putJson("{$adminUrl}/access", ['employee_ids' => [$staff->id]])->assertOk();
+
+        Sanctum::actingAs($staff);
+        $this->putJson($fieldUrl, $fieldEdit)
+            ->assertOk()
+            ->assertJsonPath('data.phone', '9845011111')
+            ->assertJsonPath('data.longitude', 76.298)
+            ->assertJsonPath('data.accuracy_meters', null);
+
+        Sanctum::actingAs($admin);
+        $this->getJson($adminUrl)->assertOk()->assertJsonPath('data.longitude', 76.298);
+    }
+
     public function test_employee_adds_a_shop_and_a_colleague_sees_it_once_granted(): void
     {
         $author = User::factory()->create();

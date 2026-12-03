@@ -20,6 +20,14 @@ class StoreOrderRequest extends FormRequest
             'shop_id' => ['required', 'integer', 'exists:shops,id'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'device_created_at' => ['required', 'date'],
+            ...$this->itemRules(),
+            'items.*.id' => ['exclude'],
+        ];
+    }
+
+    protected function itemRules(): array
+    {
+        return [
             'items' => ['required', 'array', 'min:1', 'max:200'],
             'items.*.product_id' => ['required', 'integer', 'exists:products,id'],
             'items.*.quantity' => ['required', 'integer', 'min:1', 'max:10000'],

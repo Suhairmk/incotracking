@@ -19,6 +19,7 @@ class Order extends Model
         'shop_id',
         'employee_id',
         'status',
+        'revision',
         'business_date',
         'total_paise',
         'subtotal_paise',
@@ -37,6 +38,7 @@ class Order extends Model
     {
         return [
             'status' => OrderStatus::class,
+            'revision' => 'integer',
             'business_date' => 'date',
             'total_paise' => 'integer',
             'subtotal_paise' => 'integer',

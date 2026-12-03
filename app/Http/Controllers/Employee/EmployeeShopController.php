@@ -55,6 +55,7 @@ class EmployeeShopController extends Controller
 
     public function store(StoreShopRequest $request): JsonResponse
     {
+        $this->authorize('create', Shop::class);
         $data = $request->validated();
 
         $shop = Shop::create([
@@ -72,10 +73,8 @@ class EmployeeShopController extends Controller
             'accuracy_meters' => isset($data['accuracy_meters']) ? (int) $data['accuracy_meters'] : null,
         ]);
 
-        // The model puts the author on the shop's access list as it saves.
-
         return response()->json([
-            'data' => new ShopResource($shop->load('creator')),
+            'data' => new ShopResource($shop->fresh('creator')),
             'message' => 'Shop added to the directory.',
         ], 201);
     }
@@ -146,7 +145,7 @@ class EmployeeShopController extends Controller
 
         $gstin = Gstin::normalize($validated['gst_number']);
 
-        $matches = Shop::query()
+        $matches = $this->filteredQuery([], $request->user())->without('creator')
             ->where('gst_number', $gstin)
             ->when($validated['ignore_id'] ?? null, fn (Builder $query, int $id) => $query->whereKeyNot($id))
             ->orderBy('name')
