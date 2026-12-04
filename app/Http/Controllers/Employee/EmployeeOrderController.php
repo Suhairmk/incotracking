@@ -285,6 +285,7 @@ class EmployeeOrderController extends Controller
             'employee_id' => $employeeId,
             'status' => OrderStatus::Pending,
             'total_paise' => 0,
+            'with_gst' => $data['with_gst'] ?? true,
             'notes' => filled($data['notes'] ?? null) ? trim($data['notes']) : null,
             'device_created_at' => $data['device_created_at'],
             'server_recorded_at' => now('UTC'),

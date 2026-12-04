@@ -71,6 +71,7 @@ class OrderTest extends TestCase
 
         $response->assertJsonPath('data.status', 'pending')
             ->assertJsonPath('data.status_label', 'Pending')
+            ->assertJsonPath('data.with_gst', true)
             ->assertJsonPath('data.subtotal_paise', 23305)
             ->assertJsonPath('data.tax_paise', 4195)
             ->assertJsonPath('data.tax_rate_bp', 1800)
@@ -148,6 +149,7 @@ class OrderTest extends TestCase
     {
         $product = Product::factory()->create(['price_paise' => 1895]);
         $payload = $this->orderPayload([
+            'with_gst' => false,
             'items' => [['product_id' => $product->id, 'quantity' => 2, 'free_quantity' => 1, 'unit_price_paise' => 1895]],
         ]);
 
@@ -158,12 +160,45 @@ class OrderTest extends TestCase
         $this->postJson('/api/v1/admin/orders', $payload)
             ->assertCreated()
             ->assertJsonPath('data.employee.id', $this->admin->id)
+            ->assertJsonPath('data.with_gst', false)
             ->assertJsonPath('data.total_paise', 3790)
             ->assertJsonPath('data.items.0.free_quantity', 1);
         $this->postJson('/api/v1/admin/orders', $payload)->assertOk();
         $this->assertDatabaseCount('orders', 1);
         $this->assertSame(3790, $this->shop->fresh()->credit_balance_paise);
         $this->assertDatabaseCount('notification_messages', 0);
+    }
+
+    public function test_administrators_can_filter_orders_by_gst_classification(): void
+    {
+        $product = Product::factory()->create(['price_paise' => 1895]);
+        $items = [['product_id' => $product->id, 'quantity' => 1, 'unit_price_paise' => 1895]];
+
+        Sanctum::actingAs($this->employee);
+        $withoutGst = $this->postJson('/api/v1/employee/orders', $this->orderPayload([
+            'with_gst' => false,
+            'items' => $items,
+        ]))->assertCreated()
+            ->assertJsonPath('data.with_gst', false)
+            ->assertJsonPath('data.total_paise', 1895)
+            ->assertJsonPath('data.tax_paise', 289)
+            ->json('data');
+
+        $withGst = Order::factory()->for($this->shop)->for($this->employee, 'employee')->create();
+
+        Sanctum::actingAs($this->admin);
+        $this->getJson('/api/v1/admin/orders?per_page=1')
+            ->assertOk()
+            ->assertJsonPath('meta.total', 2);
+        $this->getJson('/api/v1/admin/orders?with_gst=0&per_page=1&status=pending&q='.$withoutGst['order_number'])
+            ->assertOk()
+            ->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('data.0.id', $withoutGst['id']);
+        $this->getJson('/api/v1/admin/orders?with_gst=1&per_page=1')
+            ->assertOk()
+            ->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('data.0.id', $withGst->id)
+            ->assertJsonPath('data.0.with_gst', true);
     }
 
     public function test_admin_deletion_permanently_removes_the_order_its_notification_and_its_sale(): void

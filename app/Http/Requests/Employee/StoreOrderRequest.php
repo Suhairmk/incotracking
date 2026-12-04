@@ -18,6 +18,7 @@ class StoreOrderRequest extends FormRequest
             // idempotent instead of creating a second order.
             'client_order_id' => ['required', 'string', 'size:26'],
             'shop_id' => ['required', 'integer', 'exists:shops,id'],
+            'with_gst' => ['sometimes', 'boolean'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'device_created_at' => ['required', 'date'],
             ...$this->itemRules(),

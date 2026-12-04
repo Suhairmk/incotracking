@@ -49,6 +49,7 @@ class AdminOrderController extends EmployeeOrderController
     {
         $validated = $request->validate([
             'status' => ['nullable', 'in:pending,delivered,cancelled'],
+            'with_gst' => ['sometimes', 'boolean'],
             'shop_id' => ['nullable', 'integer', 'exists:shops,id'],
             'employee_id' => ['nullable', 'integer', 'exists:users,id'],
             'q' => ['nullable', 'string', 'max:120'],
@@ -60,6 +61,10 @@ class AdminOrderController extends EmployeeOrderController
         // Null viewer: every order is in scope.
         $query = $this->filteredQuery($validated, null)
             ->when($validated['employee_id'] ?? null, fn ($q, int $id) => $q->where('employee_id', $id));
+
+        if (isset($validated['with_gst'])) {
+            $query->where('with_gst', (bool) $validated['with_gst']);
+        }
 
         $paginator = $query->paginate((int) ($validated['per_page'] ?? 20))->withQueryString();
 

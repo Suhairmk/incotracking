@@ -19,6 +19,7 @@ class OrderResource extends JsonResource
             'status_label' => $this->status?->label(),
             'revision' => $this->revision,
             'total_paise' => $this->total_paise,
+            'with_gst' => $this->with_gst ?? true,
             // GST breakdown: pre-rollout orders keep subtotal = total and a
             // zero rate, so clients can tell taxed from legacy rows apart.
             'subtotal_paise' => $this->subtotal_paise,
