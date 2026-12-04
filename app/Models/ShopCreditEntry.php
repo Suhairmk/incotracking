@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Support\BusinessTime;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -40,6 +42,7 @@ class ShopCreditEntry extends Model
         'reference',
         'details',
         ...self::BILLING_FIELDS,
+        'delayed_days_as_of',
         'order_id',
         'source',
         'created_by',
@@ -52,7 +55,20 @@ class ShopCreditEntry extends Model
             'entry_date' => 'date',
             'billing_date' => 'date',
             'delayed_days' => 'integer',
+            'delayed_days_as_of' => 'immutable_date',
         ];
+    }
+
+    public function currentDelayedDays(): ?int
+    {
+        if ($this->delayed_days === null || $this->delayed_days_as_of === null) {
+            return $this->delayed_days;
+        }
+
+        $asOf = CarbonImmutable::parse($this->delayed_days_as_of->toDateString(), BusinessTime::timezone());
+        $elapsedDays = (int) $asOf->diffInDays(BusinessTime::now()->startOfDay());
+
+        return $this->delayed_days + max(0, $elapsedDays);
     }
 
     /**

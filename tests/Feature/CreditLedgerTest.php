@@ -232,6 +232,7 @@ class CreditLedgerTest extends TestCase
 
     public function test_billing_details_can_be_added_edited_and_cleared_from_a_credit_entry(): void
     {
+        $this->freezeTime();
         Sanctum::actingAs($this->employee);
         $base = "/api/v1/employee/shops/{$this->shop->id}/credit";
         $id = $this->postJson($base, [
@@ -256,9 +257,15 @@ class CreditLedgerTest extends TestCase
             ->assertJsonPath('data.invoice_number', '26-27/INCO/285')
             ->assertJsonPath('data.delayed_days', 16);
 
+        $this->travel(2)->days();
         $this->getJson($base)->assertOk()
+            ->assertJsonPath('data.0.delayed_days', 18)
             ->assertJsonPath('data.0.last_transaction_details', 'Receipt 187')
             ->assertJsonPath('meta.balance_paise', 619900);
+
+        $this->putJson("/api/v1/employee/credit/{$id}", ['delayed_days' => null])
+            ->assertOk()
+            ->assertJsonPath('data.delayed_days', null);
     }
 
     public function test_an_executive_cannot_edit_the_ledger_of_a_colleagues_shop(): void

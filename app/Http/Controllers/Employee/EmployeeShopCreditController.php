@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Employee;
 use App\Http\Controllers\Controller;
 use App\Models\Shop;
 use App\Models\ShopCreditEntry;
+use App\Support\BusinessTime;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -104,7 +105,7 @@ class EmployeeShopCreditController extends Controller
             'entry_date' => $validated['entry_date'],
             'reference' => $validated['reference'] ?? null,
             'details' => $validated['details'] ?? null,
-            ...Arr::only($validated, ShopCreditEntry::BILLING_FIELDS),
+            ...$this->billingAttributes($validated),
             'source' => ShopCreditEntry::SOURCE_MANUAL,
             'created_by' => $request->user()->id,
         ]);
@@ -147,7 +148,7 @@ class EmployeeShopCreditController extends Controller
             'entry_date' => $validated['entry_date'] ?? $entry->entry_date->toDateString(),
             'reference' => $validated['reference'] ?? $entry->reference,
             'details' => $validated['details'] ?? $entry->details,
-            ...Arr::only($validated, ShopCreditEntry::BILLING_FIELDS),
+            ...$this->billingAttributes($validated),
         ];
 
         if (array_key_exists('amount_paise', $validated)) {
@@ -212,6 +213,20 @@ class EmployeeShopCreditController extends Controller
         ];
     }
 
+    /**
+     * @param  array<string, mixed>  $validated
+     * @return array<string, mixed>
+     */
+    private function billingAttributes(array $validated): array
+    {
+        $attributes = Arr::only($validated, ShopCreditEntry::BILLING_FIELDS);
+        if (array_key_exists('delayed_days', $attributes)) {
+            $attributes['delayed_days_as_of'] = $attributes['delayed_days'] === null ? null : BusinessTime::today();
+        }
+
+        return $attributes;
+    }
+
     /** @return array<string, mixed> */
     protected function formatEntry(ShopCreditEntry $entry): array
     {
@@ -226,7 +241,7 @@ class EmployeeShopCreditController extends Controller
             'details' => $entry->details,
             'invoice_number' => $entry->invoice_number,
             'billing_date' => $entry->billing_date?->toDateString(),
-            'delayed_days' => $entry->delayed_days,
+            'delayed_days' => $entry->currentDelayedDays(),
             'last_transaction_details' => $entry->last_transaction_details,
             'order_id' => $entry->order_id,
             'order_number' => $entry->order?->order_number,

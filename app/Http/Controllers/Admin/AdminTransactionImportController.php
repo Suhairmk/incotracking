@@ -55,7 +55,18 @@ class AdminTransactionImportController extends Controller
      */
     public function commit(Request $request): JsonResponse
     {
+        return $this->saveStatement($request, billingOnly: false);
+    }
+
+    public function updateBillingDetails(Request $request): JsonResponse
+    {
+        return $this->saveStatement($request, billingOnly: true);
+    }
+
+    private function saveStatement(Request $request, bool $billingOnly): JsonResponse
+    {
         $validated = $request->validate([
+            'statement_date' => ['nullable', 'date_format:Y-m-d'],
             'rows' => ['required', 'array', 'min:1'],
             'rows.*.shop' => ['required', 'array'],
             'rows.*.shop.name' => ['required', 'string', 'max:120'],
@@ -83,7 +94,7 @@ class AdminTransactionImportController extends Controller
         ]);
 
         try {
-            $result = $this->importer->commit($validated, $request->user());
+            $result = $this->importer->commit($validated, $request->user(), $billingOnly);
         } catch (RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
@@ -93,6 +104,7 @@ class AdminTransactionImportController extends Controller
             'entries_created' => $result['entries_created'],
             'entries_updated' => $result['entries_updated'],
             'entries_skipped' => $result['entries_skipped'],
+            'billing_only' => $billingOnly,
         ]);
 
         return response()->json([

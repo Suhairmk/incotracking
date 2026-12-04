@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Shop;
 use App\Models\ShopCreditEntry;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
@@ -41,7 +42,7 @@ class CreditImportTest extends TestCase
     {
         return [
             ['INDU COMPONENTS 2026-2027'],
-            ['Customer OutStanding : Customer : <ALL> as on 17-Nov-2026'],
+            ['Customer OutStanding : Customer : <ALL>  as on   02-Dec-2026'],
             [],
             [],
             [],
@@ -118,6 +119,7 @@ class CreditImportTest extends TestCase
         $this->assertSame('opening', $rows[2]['entries'][0]['type']);
 
         $this->assertSame(3, $response->json('data.summary.shops'));
+        $response->assertJsonPath('data.statement_date', '2026-12-02');
         $this->assertSame(3, $response->json('data.summary.new_shops'));
         $this->assertSame(6413100, $response->json('data.summary.balance_paise'));
 
@@ -216,6 +218,7 @@ class CreditImportTest extends TestCase
 
     public function test_resync_backfills_billing_details_without_duplicating_shops_or_balances(): void
     {
+        $this->travelTo(CarbonImmutable::parse('2026-12-01 18:29:00', 'UTC'));
         Sanctum::actingAs($this->admin);
         $workbook = $this->statementRows();
         $workbook[7][5] = 16;
@@ -252,20 +255,37 @@ class CreditImportTest extends TestCase
             ->assertJsonPath('data.rows.1.entries.2.already_imported', true)
             ->json('data.rows');
         $second[0]['shop']['existing_id'] = null;
+        $second[0]['is_visible_to_field'] = false;
+        $second[0]['entries'][] = [...$second[0]['entries'][0], 'amount_paise' => 620000];
+        $second[] = [
+            'shop' => ['name' => 'Unmatched shop'],
+            'entries' => [$second[0]['entries'][0]],
+        ];
 
-        $this->postJson('/api/v1/admin/credit-import/commit', ['rows' => $second])
+        $payload = ['rows' => $second, 'statement_date' => '2026-12-02'];
+        $this->postJson('/api/v1/admin/credit-import/billing-details', $payload)
             ->assertOk()
             ->assertJsonPath('data.shops_created', 0)
             ->assertJsonPath('data.entries_created', 0)
-            ->assertJsonPath('data.entries_updated', 3);
+            ->assertJsonPath('data.entries_updated', 3)
+            ->assertJsonPath('data.shop_details_updated', 1)
+            ->assertJsonPath('data.shops_unmatched', 1)
+            ->assertJsonPath('data.entries_unmatched', 1);
+
+        $this->postJson('/api/v1/admin/credit-import/billing-details', $payload)
+            ->assertOk()
+            ->assertJsonPath('data.entries_updated', 0)
+            ->assertJsonPath('data.shop_details_updated', 0);
 
         $this->assertDatabaseCount('shops', 3);
         $this->assertDatabaseCount('shop_credit_entries', 5);
+        $this->assertTrue($shop->fresh()->is_visible_to_field);
         $this->assertDatabaseHas('shop_credit_entries', [
             'id' => $saleId,
             'amount_paise' => 619900,
             'invoice_number' => '26-27/INCO/285',
             'delayed_days' => 16,
+            'delayed_days_as_of' => '2026-12-02',
             'last_transaction_details' => 'Receipt 187 Dated : 23-Nov-2026 Amt :: 7932.00',
         ]);
         $this->assertDatabaseHas('shops', [
@@ -273,6 +293,16 @@ class CreditImportTest extends TestCase
             'credit_last_transaction_details' => 'Sales Return 14 Dated : 02-Nov-2026 Amt :: 20220.00',
             'credit_balance_paise' => 790000,
         ]);
+
+        $ledger = "/api/v1/admin/shops/{$shop->id}/credit";
+        $this->getJson($ledger)->assertOk()->assertJsonPath('data.0.delayed_days', 16);
+
+        $this->travel(1)->minute();
+        $this->getJson($ledger)->assertOk()
+            ->assertJsonPath('data.0.invoice_number', '26-27/INCO/285')
+            ->assertJsonPath('data.0.delayed_days', 17)
+            ->assertJsonPath('data.0.last_transaction_details', 'Receipt 187 Dated : 23-Nov-2026 Amt :: 7932.00')
+            ->assertJsonPath('meta.balance_paise', 619900);
     }
 
     public function test_only_administrators_may_import_or_export(): void
@@ -285,6 +315,7 @@ class CreditImportTest extends TestCase
         ], ['Accept' => 'application/json'])->assertForbidden();
 
         $this->getJson('/api/v1/admin/credit-export')->assertForbidden();
+        $this->postJson('/api/v1/admin/credit-import/billing-details', [])->assertForbidden();
     }
 
     public function test_a_file_that_is_not_a_statement_is_rejected_with_a_useful_message(): void

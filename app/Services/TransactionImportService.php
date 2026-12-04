@@ -6,6 +6,7 @@ use App\Models\Shop;
 use App\Models\ShopCreditEntry;
 use App\Models\User;
 use App\Support\BusinessTime;
+use DateTimeImmutable;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
@@ -90,6 +91,7 @@ class TransactionImportService
 
         return [
             'rows' => $payload,
+            'statement_date' => $this->statementDate($rows),
             'summary' => [
                 'shops' => count($payload),
                 'new_shops' => count(array_filter($payload, fn (array $row): bool => $row['shop']['is_new'])),
@@ -107,27 +109,31 @@ class TransactionImportService
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    public function commit(array $payload, User $actor): array
+    public function commit(array $payload, User $actor, bool $billingOnly = false): array
     {
         $rows = $payload['rows'] ?? [];
         if (! is_array($rows) || $rows === []) {
             throw new RuntimeException('There is nothing to import.');
         }
 
-        return DB::transaction(fn (): array => $this->commitRows($rows, $actor), 3);
+        $statementDate = $payload['statement_date'] ?? BusinessTime::today();
+
+        return DB::transaction(fn (): array => $this->commitRows($rows, $actor, $statementDate, $billingOnly), 3);
     }
 
-    private function commitRows(array $rows, User $actor): array
+    private function commitRows(array $rows, User $actor, string $statementDate, bool $billingOnly): array
     {
         // Resolve against the current directory and serialize competing imports.
         $knownShops = Shop::query()->orderBy('id')->lockForUpdate()
-            ->get(['id', 'name', 'location_name', 'gst_number'])->keyBy('id');
+            ->get(['id', 'name', 'location_name', 'gst_number', 'credit_last_transaction_details', 'is_visible_to_field'])->keyBy('id');
         $createdShops = 0;
         $createdEntries = 0;
         $updatedEntries = 0;
         $updatedShopDetails = 0;
         $skippedEntries = 0;
         $assignedShops = 0;
+        $unmatchedShops = 0;
+        $unmatchedEntries = 0;
 
         foreach ($rows as $row) {
             if (! is_array($row) || ($row['deleted'] ?? false) === true) {
@@ -135,20 +141,26 @@ class TransactionImportService
             }
 
             $shopData = is_array($row['shop'] ?? null) ? $row['shop'] : [];
-            $shop = $this->resolveShop($shopData, $actor, $knownShops, $createdShops);
+            $shop = $this->resolveShop($shopData, $actor, $knownShops, $createdShops, $billingOnly);
 
             if ($shop === null) {
+                if ($billingOnly) {
+                    $unmatchedShops++;
+
+                    continue;
+                }
+
                 throw new RuntimeException('A row is missing its shop name.');
             }
 
-            if (array_key_exists('employee_ids', $row) && is_array($row['employee_ids'])) {
+            if (! $billingOnly && array_key_exists('employee_ids', $row) && is_array($row['employee_ids'])) {
                 $shop->staff()->sync(
                     collect($row['employee_ids'])->map(fn ($id): int => (int) $id)->unique()->values()->all()
                 );
                 $assignedShops++;
             }
 
-            $shopChanges = Arr::only($row, ['is_visible_to_field']) + array_filter(
+            $shopChanges = $billingOnly ? [] : Arr::only($row, ['is_visible_to_field']) + array_filter(
                 Arr::only($shopData, ['is_visible_to_field']),
                 fn ($value): bool => $value !== null,
             );
@@ -182,6 +194,12 @@ class TransactionImportService
                     Arr::only($entry, ShopCreditEntry::BILLING_FIELDS),
                     fn ($value): bool => filled($value),
                 );
+                if (isset($billing['delayed_days'])) {
+                    $billing['delayed_days_as_of'] = $statementDate;
+                }
+                if ($billingOnly && $billing === []) {
+                    continue;
+                }
 
                 $statementAdjustment = $this->isStatementAdjustment($type, $reference);
                 $matching = ShopCreditEntry::query()
@@ -189,22 +207,25 @@ class TransactionImportService
                     ->where('type', $type)
                     ->where('amount_paise', $amount)
                     ->where('reference', $reference)
-                    ->when(
-                        $statementAdjustment,
-                        fn ($query) => $query->where('source', ShopCreditEntry::SOURCE_IMPORT),
-                        fn ($query) => $query->where('entry_date', $entry['entry_date']),
-                    )
+                    ->when(! $statementAdjustment, fn ($query) => $query->where('entry_date', $entry['entry_date']))
+                    ->when($statementAdjustment || $billingOnly, fn ($query) => $query->where('source', ShopCreditEntry::SOURCE_IMPORT))
                     ->orderByRaw('CASE WHEN source = ? THEN 0 ELSE 1 END', [ShopCreditEntry::SOURCE_IMPORT])
                     ->oldest('id')
                     ->first();
 
                 if ($matching !== null) {
                     if ($matching->source === ShopCreditEntry::SOURCE_IMPORT && $matching->fill($billing)->isDirty()) {
-                        $matching->save();
+                        $matching->saveQuietly();
                         $updatedEntries++;
                     } else {
                         $skippedEntries++;
                     }
+
+                    continue;
+                }
+
+                if ($billingOnly) {
+                    $unmatchedEntries++;
 
                     continue;
                 }
@@ -232,7 +253,15 @@ class TransactionImportService
             'entries_skipped' => $skippedEntries,
             'shops_assigned' => $assignedShops,
             'shop_details_updated' => $updatedShopDetails,
-            'message' => sprintf(
+            'shops_unmatched' => $unmatchedShops,
+            'entries_unmatched' => $unmatchedEntries,
+            'message' => $billingOnly ? sprintf(
+                'Billing details updated on %d entries and %d shops. No match for %d shops and %d entries.',
+                $updatedEntries,
+                $updatedShopDetails,
+                $unmatchedShops,
+                $unmatchedEntries,
+            ) : sprintf(
                 '%d entries added, %d updated, %d unchanged. %d new shop%s, %d shop summaries updated.',
                 $createdEntries,
                 $updatedEntries,
@@ -294,7 +323,7 @@ class TransactionImportService
                 $ledger->setCellValue('J'.$rowIndex, $entry->source);
                 $ledger->setCellValueExplicit('K'.$rowIndex, $entry->invoice_number, DataType::TYPE_STRING);
                 $ledger->setCellValue('L'.$rowIndex, $entry->billing_date?->toDateString());
-                $ledger->setCellValue('M'.$rowIndex, $entry->delayed_days);
+                $ledger->setCellValue('M'.$rowIndex, $entry->currentDelayedDays());
                 $ledger->setCellValueExplicit('N'.$rowIndex, $entry->last_transaction_details, DataType::TYPE_STRING);
                 $rowIndex++;
             }
@@ -548,7 +577,7 @@ class TransactionImportService
     /**
      * @param  array<string, mixed>  $shopData
      */
-    private function resolveShop(array $shopData, User $actor, Collection $knownShops, int &$createdShops): ?Shop
+    private function resolveShop(array $shopData, User $actor, Collection $knownShops, int &$createdShops, bool $existingOnly): ?Shop
     {
         $name = trim((string) ($shopData['name'] ?? ''));
         if ($name === '') {
@@ -561,7 +590,7 @@ class TransactionImportService
 
         $match = $this->matchShop($knownShops, $name, $shopData['area'] ?? '', $shopData['gst_number'] ?? null);
 
-        if ($match !== null) {
+        if ($match !== null || $existingOnly) {
             return $match;
         }
 
@@ -642,6 +671,26 @@ class TransactionImportService
         $text = $this->text($value);
 
         return $text === '' ? null : Str::limit($text, 2000, '');
+    }
+
+    /** @param array<int, array<string, mixed>> $rows */
+    private function statementDate(array $rows): ?string
+    {
+        foreach ($rows as $row) {
+            $heading = $this->text($row['A'] ?? null);
+            if ($heading === 'VchDate') {
+                break;
+            }
+            if (preg_match('/\bas on\s+(\d{1,2}-[a-z]{3}-\d{4})$/i', $heading, $matches) === 1) {
+                $date = DateTimeImmutable::createFromFormat('!j-M-Y', $matches[1]);
+
+                return $date && strcasecmp($date->format('j-M-Y'), ltrim($matches[1], '0')) === 0
+                    ? $date->format('Y-m-d')
+                    : null;
+            }
+        }
+
+        return null;
     }
 
     private function number(mixed $value): float

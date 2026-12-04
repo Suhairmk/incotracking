@@ -159,6 +159,7 @@ Route::prefix('v1')->group(function () {
 
             Route::post('credit-import/preview', [AdminTransactionImportController::class, 'preview']);
             Route::post('credit-import/commit', [AdminTransactionImportController::class, 'commit']);
+            Route::post('credit-import/billing-details', [AdminTransactionImportController::class, 'updateBillingDetails']);
             Route::get('credit-export', [AdminTransactionImportController::class, 'export']);
 
             Route::get('shops/{shop}/credit', [AdminShopCreditController::class, 'index']);
