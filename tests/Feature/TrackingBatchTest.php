@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Attendance;
 use App\Models\EmployeeLiveLocation;
+use App\Models\LocationPoint;
 use App\Models\User;
 use App\Services\DistanceCalculationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -80,16 +81,19 @@ class TrackingBatchTest extends TestCase
 
         // Poor-accuracy samples are persisted as rejected but never add distance.
         $bad = $this->point(12.9740000, 77.5940000, $base->copy()->addMinutes(3), 120);
+        $wrongClock = $this->point(12.9750000, 77.5940000, now('UTC')->addHour(), 8);
         $this->postJson('/api/v1/employee/tracking/batch', [
             'start_client_id' => $attendance->start_client_id,
             'tracking_state' => 'moving',
-            'points' => [$bad],
+            'points' => [$bad, $wrongClock],
         ])->assertOk()
-            ->assertJsonPath('data.rejected.0.reason', 'poor_accuracy');
+            ->assertJsonPath('data.rejected.0.reason', 'poor_accuracy')
+            ->assertJsonPath('data.rejected.1.reason', 'after_attendance')
+            ->assertJsonCount(2, 'data.acknowledged_ids');
 
         $attendance->refresh();
         $this->assertSame(3, $attendance->accepted_points_count);
-        $this->assertSame(1, $attendance->rejected_points_count);
+        $this->assertSame(2, $attendance->rejected_points_count);
         $this->assertSame($distanceAfterFirstBatch, $attendance->total_distance_meters);
 
         $this->assertDatabaseHas('location_points', [
@@ -97,6 +101,84 @@ class TrackingBatchTest extends TestCase
             'quality_status' => 'rejected',
             'rejection_reason' => 'poor_accuracy',
         ]);
+
+        Sanctum::actingAs(User::factory()->admin()->create());
+        $this->getJson('/api/v1/admin/live-locations')
+            ->assertOk()->assertJsonPath('data.0.latitude', 12.973);
+        $this->getJson("/api/v1/admin/employees/{$employee->id}/route?date=".$attendance->work_date->toDateString())
+            ->assertOk()
+            ->assertJsonCount(3, 'data.points')
+            ->assertJsonPath('data.points.0.latitude', 12.971)
+            ->assertJsonPath('data.points.1.latitude', 12.972)
+            ->assertJsonPath('data.points.2.latitude', 12.973);
+    }
+
+    public function test_a_check_in_and_late_upload_keep_the_current_shifts_live_pin(): void
+    {
+        $employee = User::factory()->create();
+        $past = Attendance::factory()->completed()->create([
+            'employee_id' => $employee->id,
+            'work_date' => now('Asia/Kolkata')->subDay()->toDateString(),
+            'start_device_recorded_at' => now('UTC')->subDay()->subHours(4),
+            'end_device_recorded_at' => now('UTC')->subDay(),
+        ]);
+        $current = Attendance::factory()->create(['employee_id' => $employee->id]);
+        Sanctum::actingAs($employee);
+
+        $this->postJson('/api/v1/employee/tracking/batch', [
+            'start_client_id' => $current->start_client_id,
+            'tracking_state' => 'unknown',
+            'heartbeat' => true,
+            'points' => [],
+        ])->assertOk()->assertJsonCount(0, 'data.acknowledged_ids');
+
+        $recorded = now('UTC')->subDay()->subMinute();
+        $this->postJson('/api/v1/employee/tracking/batch', [
+            'start_client_id' => $past->start_client_id,
+            'tracking_state' => 'moving',
+            'points' => [$this->point(12.971, 77.594, $recorded, 8)],
+        ])->assertOk()->assertJsonPath('data.accepted_count', 1);
+
+        $this->assertNotNull($current->fresh()->last_heartbeat_at);
+        $this->assertSame($current->id, EmployeeLiveLocation::findOrFail($employee->id)->attendance_id);
+        $this->assertSame('completed', $past->fresh()->tracking_state->value);
+
+        Sanctum::actingAs(User::factory()->admin()->create());
+        $this->getJson('/api/v1/admin/live-locations')
+            ->assertOk()
+            ->assertJsonPath('data.0.attendance_id', $current->id)
+            ->assertJsonPath('data.0.health', 'waiting_gps');
+    }
+
+    public function test_route_pages_keep_their_order_during_an_offline_backfill(): void
+    {
+        $employee = User::factory()->create();
+        $attendance = Attendance::factory()->create(['employee_id' => $employee->id]);
+        $base = $attendance->workStartedAt()->addMinute();
+        for ($i = 0; $i < 101; $i++) {
+            LocationPoint::factory()->create([
+                'employee_id' => $employee->id,
+                'attendance_id' => $attendance->id,
+                'recorded_at' => $base->copy()->addSeconds($i),
+            ]);
+        }
+
+        Sanctum::actingAs(User::factory()->admin()->create());
+        $route = "/api/v1/admin/employees/{$employee->id}/route?per_page=100&date=".$attendance->work_date->toDateString();
+        $first = $this->getJson($route)->assertOk()
+            ->assertJsonPath('data.meta.last_page', 2)
+            ->assertJsonCount(100, 'data.points');
+        $snapshot = $first->json('data.meta.through_point_id');
+
+        LocationPoint::factory()->create([
+            'employee_id' => $employee->id,
+            'attendance_id' => $attendance->id,
+            'recorded_at' => $base->copy()->subSecond(),
+        ]);
+        $this->getJson($route.'&page=2&through_point_id='.$snapshot)
+            ->assertOk()->assertJsonCount(1, 'data.points')
+            ->assertJsonPath('data.points.0.id', $snapshot)
+            ->assertJsonPath('data.meta.total_points', 101);
     }
 
     public function test_short_steps_accumulate_across_uploads_without_counting_idle_drift(): void

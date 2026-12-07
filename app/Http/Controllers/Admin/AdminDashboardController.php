@@ -48,6 +48,7 @@ class AdminDashboardController extends Controller
         $interrupted = Attendance::query()
             ->whereDate('work_date', $date)
             ->where('status', AttendanceStatus::Active->value)
+            ->whereNull('paused_at')
             ->where(function ($query) use ($staleBefore) {
                 $query->where('tracking_state', 'interrupted')
                     ->orWhere('last_heartbeat_at', '<', $staleBefore)

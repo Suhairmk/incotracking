@@ -106,7 +106,7 @@ class LocationBatchService
                 'heading_degrees' => isset($point['heading_degrees'])
                     ? ((int) round((float) $point['heading_degrees']) % 360 + 360) % 360
                     : null,
-                'recorded_at' => $recordedAt,
+                'recorded_at' => $recordedAt->format('Y-m-d H:i:s.v'),
                 'received_at' => $receivedAt,
                 'quality_status' => $quality->value,
                 'rejection_reason' => $reason,
@@ -134,9 +134,6 @@ class LocationBatchService
             ->where('quality_status', LocationQuality::Accepted->value)
             ->count();
 
-        $this->updateHeartbeat($attendance, $state, $now);
-        $attendance->refresh();
-
         $latestAccepted = LocationPoint::query()
             ->where('attendance_id', $attendance->id)
             ->where('quality_status', LocationQuality::Accepted->value)
@@ -144,7 +141,17 @@ class LocationBatchService
             ->orderByDesc('id')
             ->first();
 
-        $this->updateLiveLocation($attendance, $state, $now, $latestAccepted);
+        DB::transaction(function () use ($attendance, $state, $now, $latestAccepted): void {
+            $current = Attendance::query()->lockForUpdate()->findOrFail($attendance->id);
+            if ($current->isActive() && ! $current->isPaused()) {
+                $heartbeatAt = $current->last_heartbeat_at;
+                if ($heartbeatAt === null || $now->gte($heartbeatAt)) {
+                    $this->updateHeartbeat($current, $state, $now);
+                    $this->updateLiveLocation($current, $state, $now, $latestAccepted);
+                }
+            }
+        }, 3);
+        $attendance->refresh();
 
         $this->refreshTimestampSummary($attendance, $latestAccepted);
 
@@ -154,13 +161,13 @@ class LocationBatchService
             && $minNewAccepted !== null
             && $minNewAccepted->lessThan($cursorAt);
 
-        if ($attendance->status === AttendanceStatus::Completed) {
+        if ($attendance->status === AttendanceStatus::Completed && $newAccepted > 0) {
             $this->distance->markForRecalculation($attendance);
             RecalculateAttendanceDistance::dispatch($attendance->id)->afterResponse();
         } elseif ($hasLatePoints) {
             $this->distance->markForRecalculation($attendance);
             RecalculateAttendanceDistance::dispatch($attendance->id)->afterResponse();
-        } else {
+        } elseif ($attendance->isActive() && $points !== []) {
             $this->distance->processIncremental($attendance);
         }
 
@@ -210,8 +217,9 @@ class LocationBatchService
             'updated_at' => $now,
         ];
 
+        $sameSession = $existing?->attendance_id === $attendance->id;
         if ($latestAccepted && (
-            ! $existing?->last_recorded_at
+            ! $sameSession || ! $existing->last_recorded_at
             || $latestAccepted->recorded_at->greaterThanOrEqualTo($existing->last_recorded_at)
         )) {
             $payload += [
@@ -221,11 +229,12 @@ class LocationBatchService
                 'speed_cm_per_second' => $latestAccepted->speed_cm_per_second,
                 'last_recorded_at' => $latestAccepted->recorded_at,
             ];
-        } elseif (! $existing) {
+        } elseif (! $sameSession) {
             $payload += [
                 'latitude_e7' => $attendance->start_latitude_e7,
                 'longitude_e7' => $attendance->start_longitude_e7,
                 'accuracy_meters' => $attendance->start_accuracy,
+                'speed_cm_per_second' => null,
                 'last_recorded_at' => $attendance->start_time,
             ];
         }

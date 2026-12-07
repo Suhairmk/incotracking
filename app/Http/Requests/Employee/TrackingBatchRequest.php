@@ -4,7 +4,6 @@ namespace App\Http\Requests\Employee;
 
 use App\Enums\TrackingState;
 use App\Rules\Ulid;
-use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -38,36 +37,6 @@ class TrackingBatchRequest extends FormRequest
             'points.*.speed_kmh' => ['nullable', 'numeric', 'between:0,500'],
             'points.*.heading_degrees' => ['nullable', 'numeric', 'between:0,360'],
             'points.*.recorded_at' => ['required', 'date'],
-        ];
-    }
-
-    public function after(): array
-    {
-        return [
-            function ($validator) {
-                $maxDays = (int) config('tracking.history_max_days', 30);
-                $earliest = now('UTC')->subDays($maxDays);
-                $latest = now('UTC')->addMinutes(5);
-
-                foreach ((array) $this->input('points', []) as $index => $point) {
-                    if (! isset($point['recorded_at'])) {
-                        continue;
-                    }
-
-                    try {
-                        $time = CarbonImmutable::parse($point['recorded_at'], 'UTC');
-                    } catch (\Throwable) {
-                        continue;
-                    }
-
-                    if ($time->lt($earliest) || $time->gt($latest)) {
-                        $validator->errors()->add(
-                            "points.{$index}.recorded_at",
-                            'The GPS sample time is outside the permitted synchronization window.'
-                        );
-                    }
-                }
-            },
         ];
     }
 }

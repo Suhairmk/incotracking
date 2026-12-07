@@ -91,4 +91,21 @@ class AdminLiveLocationTest extends TestCase
         Sanctum::actingAs($this->employee);
         $this->getJson('/api/v1/admin/live-locations')->assertForbidden();
     }
+
+    public function test_a_paused_shift_is_never_marked_interrupted(): void
+    {
+        $attendance = Attendance::factory()->create([
+            'employee_id' => $this->employee->id,
+            'paused_at' => now('UTC')->subMinutes(20),
+            'last_heartbeat_at' => now('UTC')->subMinutes(21),
+            'tracking_state' => TrackingState::Moving,
+        ]);
+
+        $this->artisan('tracking:detect-interruptions')->assertSuccessful();
+        $this->assertSame(TrackingState::Moving, $attendance->fresh()->tracking_state);
+
+        Sanctum::actingAs($this->admin);
+        $this->getJson('/api/v1/admin/live-locations')
+            ->assertOk()->assertJsonPath('data.0.health', 'paused');
+    }
 }

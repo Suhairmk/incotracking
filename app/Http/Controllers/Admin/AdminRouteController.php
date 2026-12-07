@@ -24,6 +24,7 @@ class AdminRouteController extends Controller
             'date' => ['nullable', 'date_format:Y-m-d'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'min:100', 'max:2000'],
+            'through_point_id' => ['nullable', 'integer', 'min:0'],
         ]);
 
         $date = BusinessTime::normalizeDate($validated['date'] ?? null);
@@ -43,7 +44,9 @@ class AdminRouteController extends Controller
 
         $points = LocationPoint::query()
             ->where('attendance_id', $attendance->id)
-            ->where('quality_status', LocationQuality::Accepted->value)
+            ->where('quality_status', LocationQuality::Accepted->value);
+        $throughPointId = (int) ($validated['through_point_id'] ?? (clone $points)->max('id'));
+        $points = $points->where('id', '<=', $throughPointId)
             ->orderBy('recorded_at')
             ->orderBy('id')
             ->paginate((int) ($validated['per_page'] ?? 1000), ['id', 'latitude_e7', 'longitude_e7', 'accuracy_meters', 'speed_cm_per_second', 'heading_degrees', 'recorded_at', 'quality_status', 'rejection_reason'], 'page', (int) ($validated['page'] ?? 1));
@@ -64,6 +67,7 @@ class AdminRouteController extends Controller
                     'last_page' => $points->lastPage(),
                     'per_page' => $points->perPage(),
                     'total_points' => $points->total(),
+                    'through_point_id' => $throughPointId,
                     'visits_count' => $visits->count(),
                 ],
             ],

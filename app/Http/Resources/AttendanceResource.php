@@ -94,6 +94,10 @@ class AttendanceResource extends JsonResource
             return 'completed';
         }
 
+        if ($this->isPaused()) {
+            return 'paused';
+        }
+
         if ($this->tracking_state?->value === 'interrupted') {
             return 'interrupted';
         }

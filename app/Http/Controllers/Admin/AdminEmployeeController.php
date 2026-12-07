@@ -281,6 +281,10 @@ class AdminEmployeeController extends Controller
             return 'completed';
         }
 
+        if ($attendance->isPaused()) {
+            return 'paused';
+        }
+
         if ($attendance->tracking_state?->value === 'interrupted') {
             return 'interrupted';
         }

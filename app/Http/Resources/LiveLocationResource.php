@@ -14,11 +14,18 @@ class LiveLocationResource extends JsonResource
         $staleAfter = (int) config('tracking.stale_after_minutes', 10);
         $attendance = $this->relationLoaded('attendance') ? $this->attendance : null;
 
-        $lastHeartbeat = $this->last_heartbeat_at ?? $this->last_received_at;
+        $lastHeartbeat = $attendance?->last_heartbeat_at ?? $this->last_heartbeat_at ?? $this->last_received_at;
+        $attendanceHeartbeat = $attendance?->last_heartbeat_at;
+        $trackingState = $attendance?->tracking_state?->value === 'interrupted'
+            || ($attendanceHeartbeat && (! $this->last_heartbeat_at || $attendanceHeartbeat->gte($this->last_heartbeat_at)))
+                ? $attendance->tracking_state
+                : $this->tracking_state;
         $health = match (true) {
-            $this->tracking_state?->value === 'interrupted' => 'interrupted',
+            $attendance?->isPaused() => 'paused',
+            $trackingState?->value === 'interrupted' => 'interrupted',
             $lastHeartbeat === null => 'starting',
             $lastHeartbeat->lt($now->subMinutes($staleAfter)) => 'stale',
+            $trackingState?->value === 'unknown' => 'waiting_gps',
             default => 'active',
         };
 
@@ -38,11 +45,12 @@ class LiveLocationResource extends JsonResource
             'last_recorded_at' => $this->last_recorded_at?->toIso8601String(),
             'last_received_at' => $this->last_received_at?->toIso8601String(),
             'last_heartbeat_at' => $lastHeartbeat?->toIso8601String(),
-            'tracking_state' => $this->tracking_state?->value,
+            'tracking_state' => $trackingState?->value,
             'health' => $health,
             'stale_seconds' => $lastHeartbeat ? max(0, (int) $lastHeartbeat->diffInSeconds($now)) : null,
             'attendance' => $attendance ? [
                 'start_time' => $attendance->workStartedAt()->toIso8601String(),
+                'work_date' => $attendance->work_date?->toDateString(),
                 'total_distance_meters' => (int) $attendance->total_distance_meters,
                 'total_distance_km' => round($attendance->total_distance_meters / 1000, 3),
                 'visits_count' => (int) $attendance->visits_count,

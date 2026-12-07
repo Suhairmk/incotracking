@@ -24,6 +24,7 @@ class DetectTrackingInterruptions extends Command
 
         Attendance::query()
             ->where('status', AttendanceStatus::Active->value)
+            ->whereNull('paused_at')
             ->where(function ($query) use ($threshold) {
                 $query->where('last_heartbeat_at', '<', $threshold)
                     ->orWhere(function ($q) use ($threshold) {
@@ -35,7 +36,15 @@ class DetectTrackingInterruptions extends Command
             ->orderBy('id')
             ->chunkById(100, function ($attendances) use ($logger, $notifications, &$detected, $minutes) {
                 foreach ($attendances as $attendance) {
-                    $attendance->forceFill(['tracking_state' => TrackingState::Interrupted])->save();
+                    $marked = Attendance::query()->whereKey($attendance->id)
+                        ->where('status', AttendanceStatus::Active->value)
+                        ->whereNull('paused_at')
+                        ->where('last_heartbeat_at', $attendance->last_heartbeat_at)
+                        ->where('tracking_state', '!=', TrackingState::Interrupted->value)
+                        ->update(['tracking_state' => TrackingState::Interrupted->value]);
+                    if ($marked === 0) {
+                        continue;
+                    }
                     $logger->log('tracking.interrupted', null, $attendance, [
                         'last_heartbeat_at' => $attendance->last_heartbeat_at?->toIso8601String(),
                     ]);

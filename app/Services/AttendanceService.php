@@ -325,6 +325,8 @@ class AttendanceService
                 'paused_device_recorded_at' => null,
                 'paused_client_id' => null,
                 'resumed_at' => $serverNow,
+                'last_heartbeat_at' => $serverNow,
+                'tracking_state' => TrackingState::Unknown,
             ])->save();
 
             return $locked;
