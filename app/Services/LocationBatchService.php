@@ -71,7 +71,9 @@ class LocationBatchService
 
             $reason = null;
 
-            if ($accuracy > (int) config('tracking.max_accepted_accuracy_meters', 50)) {
+            if (! empty($point['is_mock'])) {
+                $reason = 'mock_location';
+            } elseif ((float) $point['accuracy_meters'] <= 0 || $accuracy > (int) config('tracking.max_accepted_accuracy_meters', 50)) {
                 $reason = 'poor_accuracy';
             } elseif ($speedKmh !== null && $speedKmh > (float) config('tracking.max_speed_kmh', 180)) {
                 $reason = 'impossible_speed';
@@ -110,12 +112,25 @@ class LocationBatchService
                 'received_at' => $receivedAt,
                 'quality_status' => $quality->value,
                 'rejection_reason' => $reason,
+                'motion_activity' => $point['motion_activity'] ?? null,
+                'break_before' => ! empty($point['break_before']),
                 'created_at' => $now,
             ];
         }
 
-        foreach (array_chunk($rows, 250) as $chunk) {
-            DB::table('location_points')->insertOrIgnore($chunk);
+        if ($rows !== []) {
+            DB::transaction(function () use ($rows, $attendance): void {
+                $current = Attendance::query()->lockForUpdate()->findOrFail($attendance->id);
+                $inserted = 0;
+                foreach (array_chunk($rows, 250) as $chunk) {
+                    $inserted += DB::table('location_points')->insertOrIgnore($chunk);
+                }
+                if ($inserted > 0) {
+                    $current->increment('tracking_input_version', 1, $current->isActive() ? [] : [
+                        'distance_needs_recalc' => true,
+                    ]);
+                }
+            }, 3);
         }
 
         $persistedIds = DB::table('location_points')
@@ -141,6 +156,11 @@ class LocationBatchService
             ->orderByDesc('id')
             ->first();
 
+        if ($heartbeat && $latestAccepted?->motion_activity !== null
+            && $latestAccepted->recorded_at->lt($now->subSeconds((int) config('tracking.native_gap_seconds', 25)))) {
+            $state = TrackingState::Interrupted;
+        }
+
         DB::transaction(function () use ($attendance, $state, $now, $latestAccepted): void {
             $current = Attendance::query()->lockForUpdate()->findOrFail($attendance->id);
             if ($current->isActive() && ! $current->isPaused()) {
@@ -161,7 +181,7 @@ class LocationBatchService
             && $minNewAccepted !== null
             && $minNewAccepted->lessThan($cursorAt);
 
-        if ($attendance->status === AttendanceStatus::Completed && $newAccepted > 0) {
+        if ($attendance->status === AttendanceStatus::Completed && $newIds !== []) {
             $this->distance->markForRecalculation($attendance);
             RecalculateAttendanceDistance::dispatch($attendance->id)->afterResponse();
         } elseif ($hasLatePoints) {

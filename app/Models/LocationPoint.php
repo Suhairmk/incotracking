@@ -36,6 +36,7 @@ class LocationPoint extends Model
             'received_at' => 'datetime',
             'created_at' => 'datetime',
             'quality_status' => LocationQuality::class,
+            'break_before' => 'boolean',
         ];
     }
 

@@ -37,6 +37,9 @@ class TrackingBatchRequest extends FormRequest
             'points.*.speed_kmh' => ['nullable', 'numeric', 'between:0,500'],
             'points.*.heading_degrees' => ['nullable', 'numeric', 'between:0,360'],
             'points.*.recorded_at' => ['required', 'date'],
+            'points.*.motion_activity' => ['nullable', Rule::in(['vehicle', 'walking', 'stationary', 'unknown'])],
+            'points.*.break_before' => ['sometimes', 'boolean'],
+            'points.*.is_mock' => ['sometimes', 'boolean'],
         ];
     }
 }

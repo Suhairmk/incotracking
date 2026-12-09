@@ -28,7 +28,7 @@ class RecalculateAttendanceDistance implements ShouldBeUnique, ShouldQueue
         $attendance = Attendance::find($this->attendanceId);
 
         if ($attendance) {
-            $service->recalculate($attendance);
+            $service->recalculate($attendance, onlyIfPending: true);
         }
     }
 }

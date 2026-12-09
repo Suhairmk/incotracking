@@ -19,7 +19,9 @@ class LocationPointResource extends JsonResource
                 ? round($this->speed_cm_per_second * 0.036, 1)
                 : null,
             'heading_degrees' => $this->heading_degrees,
-            'recorded_at' => $this->recorded_at?->toIso8601String(),
+            'recorded_at' => $this->recorded_at?->toISOString(),
+            'motion_activity' => $this->motion_activity,
+            'break_before' => (bool) $this->break_before,
             'quality_status' => $this->quality_status?->value,
             'rejection_reason' => $this->rejection_reason,
         ];

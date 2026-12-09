@@ -10,13 +10,15 @@ use App\Http\Resources\VisitResource;
 use App\Models\Attendance;
 use App\Models\LocationPoint;
 use App\Models\User;
+use App\Services\DistanceCalculationService;
 use App\Support\BusinessTime;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class AdminRouteController extends Controller
 {
-    public function show(Request $request, User $employee): JsonResponse
+    public function show(Request $request, User $employee, DistanceCalculationService $distance): JsonResponse
     {
         abort_unless($employee->isEmployee(), 404);
 
@@ -53,18 +55,26 @@ class AdminRouteController extends Controller
         $points = $points->when($afterPointId !== null, fn ($query) => $query->where('id', '>', $afterPointId))
             ->orderBy('recorded_at')
             ->orderBy('id')
-            ->paginate((int) ($validated['per_page'] ?? 1000), ['id', 'latitude_e7', 'longitude_e7', 'accuracy_meters', 'speed_cm_per_second', 'heading_degrees', 'recorded_at', 'quality_status', 'rejection_reason'], 'page', (int) ($validated['page'] ?? 1));
+            ->paginate((int) ($validated['per_page'] ?? 1000), ['id', 'latitude_e7', 'longitude_e7', 'accuracy_meters', 'speed_cm_per_second', 'heading_degrees', 'recorded_at', 'quality_status', 'rejection_reason', 'break_before', 'motion_activity'], 'page', (int) ($validated['page'] ?? 1));
 
         $visits = $attendance->visits()
             ->orderBy('server_recorded_at')
             ->limit(500)
             ->get();
 
+        $analysis = null;
+        if ($points->currentPage() === 1) {
+            $analysis = $attendance->isActive()
+                ? Cache::remember("route-coverage:{$attendance->id}:live", 45, fn (): array => $distance->measure($attendance, true)['tracking_analysis'])
+                : $attendance->tracking_analysis;
+        }
+
         return response()->json([
             'data' => [
                 'attendance' => (new AttendanceResource($attendance))->resolve($request),
                 'visits' => VisitResource::collection($visits)->resolve($request),
                 'points' => LocationPointResource::collection($points->getCollection())->resolve($request),
+                'tracking_analysis' => $analysis,
                 'meta' => [
                     'date' => $date,
                     'current_page' => $points->currentPage(),
@@ -73,6 +83,7 @@ class AdminRouteController extends Controller
                     'total_points' => $points->total(),
                     'route_total_points' => $routeTotalPoints ?? $points->total(),
                     'max_distance_gap_seconds' => (int) config('tracking.max_distance_gap_seconds', 60),
+                    'native_gap_seconds' => (int) config('tracking.native_gap_seconds', 25),
                     'through_point_id' => $throughPointId,
                     'visits_count' => $visits->count(),
                 ],

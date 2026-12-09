@@ -21,6 +21,9 @@ return [
     'history_max_days' => (int) env('LOCATION_HISTORY_MAX_DAYS', 30),
     'batch_max_points' => (int) env('TRACKING_BATCH_MAX_POINTS', 500),
     'stale_after_minutes' => (int) env('TRACKING_STALE_AFTER_MINUTES', 10),
+    'native_gap_seconds' => 25,
+    'osrm_url' => rtrim((string) env('TRACKING_OSRM_URL', ''), '/'),
+    'osrm_min_confidence' => (float) env('TRACKING_OSRM_MIN_CONFIDENCE', 0.85),
 
     'gps_retention_days' => (int) env('GPS_RETENTION_DAYS', 180),
     'photo_retention_days' => (int) env('PHOTO_RETENTION_DAYS', 365),

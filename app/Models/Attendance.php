@@ -84,6 +84,9 @@ class Attendance extends Model
             'status' => AttendanceStatus::class,
             'tracking_state' => TrackingState::class,
             'distance_needs_recalc' => 'boolean',
+            'tracking_analysis' => 'array',
+            'road_match_due_at' => 'datetime',
+            'tracking_pause_windows' => 'array',
         ];
     }
 

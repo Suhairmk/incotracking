@@ -193,9 +193,13 @@ class AttendanceService
                 // Break time never counts as work: subtract every closed pause
                 // plus the pause that is still open when the day is closed.
                 $pausedSeconds = (int) $locked->total_paused_seconds;
+                $pauseWindows = $locked->tracking_pause_windows ?? [];
                 if ($locked->paused_at !== null) {
                     $pauseStart = $locked->paused_device_recorded_at ?? $locked->paused_at;
                     $pausedSeconds += max(0, (int) $pauseStart->diffInSeconds($effectiveEnd, false));
+                    if ($effectiveEnd->gt($pauseStart)) {
+                        $pauseWindows[] = [$pauseStart->toISOString(), $effectiveEnd->toISOString()];
+                    }
                 }
                 $pausedSeconds = min($pausedSeconds, 36 * 3600);
                 $workingSeconds = max(0, $workingSeconds - $pausedSeconds);
@@ -214,6 +218,7 @@ class AttendanceService
                     'end_meter_photo_thumb_path' => $meterStored['thumb_path'],
                     'total_working_seconds' => $workingSeconds,
                     'total_paused_seconds' => $pausedSeconds,
+                    'tracking_pause_windows' => $pauseWindows,
                     'status' => AttendanceStatus::Completed,
                     'tracking_state' => TrackingState::Completed,
                     'last_heartbeat_at' => $serverNow,
@@ -318,9 +323,14 @@ class AttendanceService
 
             $pauseStart = $locked->paused_device_recorded_at ?? $locked->paused_at;
             $pausedSeconds = max(0, (int) $pauseStart->diffInSeconds($deviceAt, false));
+            $pauseWindows = $locked->tracking_pause_windows ?? [];
+            if ($deviceAt->gt($pauseStart)) {
+                $pauseWindows[] = [$pauseStart->toISOString(), $deviceAt->toISOString()];
+            }
 
             $locked->forceFill([
                 'total_paused_seconds' => (int) $locked->total_paused_seconds + $pausedSeconds,
+                'tracking_pause_windows' => $pauseWindows,
                 'paused_at' => null,
                 'paused_device_recorded_at' => null,
                 'paused_client_id' => null,
