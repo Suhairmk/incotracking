@@ -168,6 +168,47 @@ class ShopTest extends TestCase
             ->assertJsonCount(1, 'data');
     }
 
+    public function test_admin_and_employee_shop_search_ignores_spacing_and_case(): void
+    {
+        $employee = User::factory()->create();
+        $admin = User::factory()->admin()->create();
+        $traders = Shop::factory()->create([
+            'created_by' => $employee->id,
+            'name' => 'K M Traders',
+            'location_name' => 'South Junction',
+            'gst_number' => '27AAPFU0939F1ZV',
+        ]);
+        $suppliers = Shop::factory()->create([
+            'created_by' => $employee->id,
+            'name' => "P\u{00A0}S\u{202F}Suppliers",
+            'location_name' => "North\u{00A0}Junction",
+        ]);
+        $store = Shop::factory()->create([
+            'created_by' => $employee->id,
+            'name' => 'കേരള സ്റ്റോർ',
+        ]);
+        $matches = [
+            'km traders' => $traders,
+            'K m   TrAdErS' => $traders,
+            "K\u{00A0}M Traders" => $traders,
+            'PS SUPPLIERS' => $suppliers,
+            'northjunction' => $suppliers,
+            'കേരളസ്റ്റോർ' => $store,
+            '27aapfu0939f1zv' => $traders,
+        ];
+
+        foreach (['employee' => $employee, 'admin' => $admin] as $role => $viewer) {
+            Sanctum::actingAs($viewer);
+
+            foreach ($matches as $term => $shop) {
+                $this->getJson("/api/v1/{$role}/shops?".http_build_query(['q' => $term]))
+                    ->assertOk()
+                    ->assertJsonCount(1, 'data')
+                    ->assertJsonPath('data.0.name', $shop->name);
+            }
+        }
+    }
+
     public function test_nearby_search_orders_by_distance_and_respects_the_radius(): void
     {
         $employee = User::factory()->create();

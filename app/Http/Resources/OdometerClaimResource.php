@@ -9,6 +9,10 @@ class OdometerClaimResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
+        $gpsDistance = $this->start_odometer_meters !== null && $this->relationLoaded('attendance')
+            ? $this->attendance?->total_distance_meters ?? $this->gps_distance_meters
+            : $this->gps_distance_meters;
+
         return [
             'id' => $this->id,
             'employee_id' => $this->employee_id,
@@ -16,6 +20,7 @@ class OdometerClaimResource extends JsonResource
             'work_date' => $this->work_date?->format('Y-m-d'),
             'odometer_meters' => (int) $this->odometer_meters,
             'odometer_km' => round($this->odometer_meters / 1000, 3),
+            'start_odometer_meters' => $this->start_odometer_meters,
             'previous_odometer_meters' => $this->previous_odometer_meters !== null
                 ? (int) $this->previous_odometer_meters
                 : null,
@@ -25,8 +30,8 @@ class OdometerClaimResource extends JsonResource
             'claimed_distance_km' => $this->claimed_distance_meters !== null
                 ? round($this->claimed_distance_meters / 1000, 3)
                 : null,
-            'gps_distance_meters' => (int) $this->gps_distance_meters,
-            'gps_distance_km' => round($this->gps_distance_meters / 1000, 3),
+            'gps_distance_meters' => (int) $gpsDistance,
+            'gps_distance_km' => round($gpsDistance / 1000, 3),
             'status' => $this->status?->value,
             'status_label' => $this->status?->label(),
             'admin_notes' => $this->admin_notes,

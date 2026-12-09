@@ -23,6 +23,7 @@ class OdometerClaimRequest extends FormRequest
     {
         return [
             'odometer_km' => ['required', 'numeric', 'min:0', 'max:5000000'],
+            'start_odometer_km' => ['nullable', 'numeric', 'min:0', 'max:5000000'],
         ];
     }
 
@@ -45,5 +46,12 @@ class OdometerClaimRequest extends FormRequest
     public function odometerMeters(): int
     {
         return (int) round(((float) $this->validated('odometer_km')) * 1000);
+    }
+
+    public function startOdometerMeters(): ?int
+    {
+        $reading = $this->validated('start_odometer_km');
+
+        return $reading === null ? null : (int) round((float) $reading * 1000);
     }
 }

@@ -175,18 +175,20 @@ class EmployeeShopController extends Controller
                 ->whereHas('staff', fn (Builder $query) => $query->whereKey($viewer->id));
         }
 
-        // A single search term matches the shop name or the area it sits in,
-        // so one search box covers both lookups. Grouped to keep the OR from
-        // bleeding into the type, ownership and distance clauses below.
-        if (filled($validated['q'] ?? null)) {
-            $term = '%'.trim($validated['q']).'%';
+        // Imported names can include non-breaking spaces.
+        $search = trim($validated['q'] ?? '');
+        $spaces = [' ', "\u{00A0}", "\u{202F}"];
+        $compactSearch = str_replace($spaces, '', $search);
+        if ($compactSearch !== '') {
+            $bindings = [...$spaces, '%'.$compactSearch.'%'];
 
-            $query->where(function (Builder $query) use ($term): void {
-                $query->where('name', 'like', $term)
-                    ->orWhere('location_name', 'like', $term)
-                    // GST numbers are stored uppercase, so matching the
-                    // uppercased term finds them without a function per row.
-                    ->orWhere('gst_number', 'like', mb_strtoupper($term));
+            $query->where(function (Builder $query) use ($bindings, $compactSearch): void {
+                $query->whereRaw("LOWER(REPLACE(REPLACE(REPLACE(name, ?, ''), ?, ''), ?, '')) LIKE LOWER(?)", $bindings)
+                    ->orWhereRaw("LOWER(REPLACE(REPLACE(REPLACE(location_name, ?, ''), ?, ''), ?, '')) LIKE LOWER(?)", $bindings);
+
+                if (mb_check_encoding($compactSearch, 'ASCII')) {
+                    $query->orWhere('gst_number', 'like', '%'.strtoupper($compactSearch).'%');
+                }
             });
         }
 

@@ -82,6 +82,39 @@ class OdometerClaimTest extends TestCase
             ->assertJsonPath('data.claimed_distance_meters', 21_700);
     }
 
+    public function test_shift_odometer_distance_uses_its_own_start_even_when_older_claims_exist(): void
+    {
+        $yesterday = $this->sessionFor($this->employee, ['work_date' => now()->subDay()->toDateString()]);
+        $today = $this->sessionFor($this->employee, ['work_date' => now()->toDateString()]);
+        OdometerClaim::factory()->approved()->create([
+            'employee_id' => $this->employee->id,
+            'attendance_id' => $yesterday->id,
+            'work_date' => $yesterday->work_date,
+            'odometer_meters' => 45_300_000,
+        ]);
+
+        Sanctum::actingAs($this->employee);
+        $endpoint = "/api/v1/employee/attendance/{$today->id}/odometer";
+        $this->postJson($endpoint, [
+            'start_odometer_km' => 45_320,
+            'odometer_km' => 45_319,
+        ])->assertUnprocessable();
+        $claim = $this->postJson($endpoint, [
+            'start_odometer_km' => 45_320,
+            'odometer_km' => 45_332.5,
+        ])->assertCreated()
+            ->assertJsonPath('data.start_odometer_meters', 45_320_000)
+            ->assertJsonPath('data.previous_odometer_meters', null)
+            ->assertJsonPath('data.claimed_distance_meters', 12_500);
+
+        $today->update(['total_distance_meters' => 11_900]);
+        Sanctum::actingAs($this->admin);
+        $this->postJson('/api/v1/admin/odometer-claims/'.$claim->json('data.id').'/approve')
+            ->assertOk()
+            ->assertJsonPath('data.claimed_distance_meters', 12_500)
+            ->assertJsonPath('data.gps_distance_meters', 11_900);
+    }
+
     public function test_a_reading_below_the_last_approved_one_is_refused(): void
     {
         $yesterday = $this->sessionFor($this->employee, ['work_date' => now()->subDay()->toDateString()]);

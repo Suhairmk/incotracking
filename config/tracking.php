@@ -17,6 +17,7 @@ return [
     'min_segment_meters' => (int) env('DISTANCE_MIN_SEGMENT_METERS', 8),
     'max_speed_kmh' => (int) env('LOCATION_MAX_SPEED_KMH', 180),
     'max_gap_minutes' => (int) env('LOCATION_GAP_WARNING_MINUTES', 10),
+    'max_distance_gap_seconds' => (int) env('LOCATION_MAX_DISTANCE_GAP_SECONDS', 60),
     'history_max_days' => (int) env('LOCATION_HISTORY_MAX_DAYS', 30),
     'batch_max_points' => (int) env('TRACKING_BATCH_MAX_POINTS', 500),
     'stale_after_minutes' => (int) env('TRACKING_STALE_AFTER_MINUTES', 10),

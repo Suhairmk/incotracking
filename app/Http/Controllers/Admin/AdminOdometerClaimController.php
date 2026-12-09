@@ -128,19 +128,12 @@ class AdminOdometerClaimController extends Controller
     {
         OdometerClaim::query()
             ->where('employee_id', $employeeId)
+            ->whereNull('start_odometer_meters')
             ->orderBy('work_date')
             ->orderBy('id')
             ->get()
-            ->each(function (OdometerClaim $claim) use ($employeeId): void {
-                $previous = OdometerClaim::latestApprovedReadingBefore(
-                    $employeeId,
-                    $claim->work_date->format('Y-m-d'),
-                );
-
-                $claim->previous_odometer_meters = $previous?->odometer_meters;
-                $claim->claimed_distance_meters = $previous === null
-                    ? null
-                    : max(0, $claim->odometer_meters - $previous->odometer_meters);
+            ->each(function (OdometerClaim $claim): void {
+                $claim->refreshClaimedDistance();
                 $claim->save();
             });
     }

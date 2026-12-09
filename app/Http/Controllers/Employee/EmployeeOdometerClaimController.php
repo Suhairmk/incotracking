@@ -38,10 +38,21 @@ class EmployeeOdometerClaimController extends Controller
             ], 422);
         }
 
-        $baseline = OdometerClaim::latestApprovedReadingBefore(
-            (int) $attendance->employee_id,
-            $attendance->work_date->format('Y-m-d'),
-        );
+        $startReading = $request->startOdometerMeters() ?? $claim?->start_odometer_meters;
+        if ($startReading !== null && $attendance->isActive()) {
+            return response()->json(['message' => 'End this shift before submitting the odometer readings.'], 422);
+        }
+
+        $baseline = $startReading === null
+            ? OdometerClaim::latestApprovedReadingBefore(
+                (int) $attendance->employee_id,
+                $attendance->work_date->format('Y-m-d'),
+            )
+            : null;
+
+        if ($startReading !== null && $readingMeters < $startReading) {
+            return response()->json(['message' => 'The end reading must be at least the start reading.'], 422);
+        }
 
         // Odometers never run backwards: the reading must at least reach the
         // last approved one, otherwise the claimed distance would be
@@ -61,6 +72,7 @@ class EmployeeOdometerClaimController extends Controller
         $claim->forceFill([
             'work_date' => $attendance->work_date,
             'odometer_meters' => $readingMeters,
+            'start_odometer_meters' => $startReading,
             'gps_distance_meters' => (int) $attendance->total_distance_meters,
             'status' => OdometerClaimStatus::Pending,
             'admin_notes' => null,

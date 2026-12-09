@@ -24,6 +24,7 @@ class OdometerClaim extends Model
         'attendance_id',
         'work_date',
         'odometer_meters',
+        'start_odometer_meters',
         'previous_odometer_meters',
         'claimed_distance_meters',
         'gps_distance_meters',
@@ -38,6 +39,7 @@ class OdometerClaim extends Model
         return [
             'work_date' => 'date:Y-m-d',
             'odometer_meters' => 'integer',
+            'start_odometer_meters' => 'integer',
             'previous_odometer_meters' => 'integer',
             'claimed_distance_meters' => 'integer',
             'gps_distance_meters' => 'integer',
@@ -93,6 +95,13 @@ class OdometerClaim extends Model
      */
     public function refreshClaimedDistance(): void
     {
+        if ($this->start_odometer_meters !== null) {
+            $this->previous_odometer_meters = null;
+            $this->claimed_distance_meters = $this->odometer_meters - $this->start_odometer_meters;
+
+            return;
+        }
+
         $previous = self::latestApprovedReadingBefore(
             (int) $this->employee_id,
             $this->work_date->format('Y-m-d'),

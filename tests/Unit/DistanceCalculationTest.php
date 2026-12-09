@@ -22,6 +22,7 @@ class DistanceCalculationTest extends TestCase
         $this->assertTrue($service->isSegmentCountable(60, 100));
         $this->assertFalse($service->isSegmentCountable(60, 4), 'Segments below the minimum distance must not count.');
         $this->assertFalse($service->isSegmentCountable(11 * 60, 500), 'A tracking gap must not count.');
+        $this->assertFalse($service->isSegmentCountable(61, 100));
         $this->assertFalse($service->isSegmentCountable(1, 1000), 'Impossible speed must be excluded.');
         $this->assertFalse($service->isSegmentCountable(0, 100));
     }

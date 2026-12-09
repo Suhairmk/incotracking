@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\DB;
 
 class DistanceCalculationService
 {
+    private const MAX_SPEED_SAMPLE_INTERVAL_SECONDS = 3;
+
     public function processIncremental(Attendance $attendance): void
     {
         $lock = Cache::lock("attendance:distance:{$attendance->id}", 60);
@@ -76,16 +78,34 @@ class DistanceCalculationService
             });
         }
 
-        $maxGapSeconds = (int) config('tracking.max_gap_minutes', 10) * 60;
+        $maxGapSeconds = (int) config('tracking.max_distance_gap_seconds', 60);
+        $previous = $anchor;
+        $speedDistance = 0.0;
+        $hasContinuousSpeed = true;
         foreach ($points->orderBy('recorded_at')->orderBy('id')->cursor() as $point) {
             $lastLocationAt = $lastLocationAt?->gt($point->recorded_at) ? $lastLocationAt : $point->recorded_at;
 
             $seconds = $anchor?->recorded_at->diffInSeconds($point->recorded_at, false);
             if ($seconds === null || $seconds > $maxGapSeconds) {
                 $anchor = $point;
+                $previous = $point;
+                $speedDistance = 0.0;
+                $hasContinuousSpeed = true;
 
                 continue;
             }
+
+            $sampleSeconds = $previous->recorded_at->diffInSeconds($point->recorded_at, false);
+            if ($sampleSeconds > 0 && $hasContinuousSpeed) {
+                $startSpeed = $previous->speed_cm_per_second;
+                $endSpeed = $point->speed_cm_per_second;
+                $hasContinuousSpeed = $sampleSeconds <= self::MAX_SPEED_SAMPLE_INTERVAL_SECONDS
+                    && $startSpeed !== null && $endSpeed !== null;
+                if ($hasContinuousSpeed) {
+                    $speedDistance += ($startSpeed + $endSpeed) * $sampleSeconds / 200;
+                }
+            }
+            $previous = $point;
 
             $meters = Geo::distanceMeters(
                 $anchor->latitude_e7,
@@ -100,8 +120,12 @@ class DistanceCalculationService
                 continue;
             }
 
-            $distance += (int) round($meters);
+            // When fixes include closely spaced speed readings, use them to
+            // limit GPS drift without adding travel inferred from speed alone.
+            $distance += (int) round($hasContinuousSpeed ? min($meters, $speedDistance) : $meters);
             $anchor = $point;
+            $speedDistance = 0.0;
+            $hasContinuousSpeed = true;
         }
 
         $counts = $this->counts($attendance->id);
@@ -139,7 +163,7 @@ class DistanceCalculationService
      */
     public function isSegmentCountable(int|float $seconds, float $meters): bool
     {
-        $maxGapSeconds = (int) config('tracking.max_gap_minutes', 10) * 60;
+        $maxGapSeconds = (int) config('tracking.max_distance_gap_seconds', 60);
         $minSegment = (float) config('tracking.min_segment_meters', 8);
         $maxSpeed = (float) config('tracking.max_speed_kmh', 180);
 

@@ -170,7 +170,7 @@ class TrackingBatchTest extends TestCase
             ->assertJsonCount(100, 'data.points');
         $snapshot = $first->json('data.meta.through_point_id');
 
-        LocationPoint::factory()->create([
+        $backfill = LocationPoint::factory()->create([
             'employee_id' => $employee->id,
             'attendance_id' => $attendance->id,
             'recorded_at' => $base->copy()->subSecond(),
@@ -179,6 +179,13 @@ class TrackingBatchTest extends TestCase
             ->assertOk()->assertJsonCount(1, 'data.points')
             ->assertJsonPath('data.points.0.id', $snapshot)
             ->assertJsonPath('data.meta.total_points', 101);
+
+        $this->getJson($route.'&after_point_id='.$snapshot)
+            ->assertOk()->assertJsonCount(1, 'data.points')
+            ->assertJsonPath('data.points.0.id', $backfill->id)
+            ->assertJsonPath('data.meta.total_points', 1)
+            ->assertJsonPath('data.meta.route_total_points', 102)
+            ->assertJsonPath('data.meta.through_point_id', $backfill->id);
     }
 
     public function test_short_steps_accumulate_across_uploads_without_counting_idle_drift(): void
@@ -210,6 +217,30 @@ class TrackingBatchTest extends TestCase
         $this->postJson('/api/v1/employee/tracking/batch', [...$payload, 'points' => [$nextStep]])->assertOk();
         $this->assertSame(11, $attendance->fresh()->total_distance_meters);
         $this->assertSame(11, app(DistanceCalculationService::class)->recalculate($attendance)->total_distance_meters);
+    }
+
+    public function test_dense_speed_samples_limit_gps_drift_across_uploads(): void
+    {
+        $employee = User::factory()->create();
+        $base = now('UTC')->subMinute()->startOfSecond();
+        $attendance = Attendance::factory()->create([
+            'employee_id' => $employee->id,
+            'start_time' => $base,
+            'start_device_recorded_at' => $base,
+        ]);
+        Sanctum::actingAs($employee);
+
+        $payload = ['start_client_id' => $attendance->start_client_id, 'tracking_state' => 'moving'];
+        $start = [...$this->point(12.971, 77.594, $base, 4), 'speed_kmh' => 3.6];
+        $middle = [...$this->point(12.97105, 77.594, $base->copy()->addSecond(), 4), 'speed_kmh' => 3.6];
+        $end = [...$this->point(12.9711, 77.594, $base->copy()->addSeconds(2), 4), 'speed_kmh' => 3.6];
+
+        $this->postJson('/api/v1/employee/tracking/batch', [...$payload, 'points' => [$start, $middle]])->assertOk();
+        $this->assertSame(0, $attendance->fresh()->total_distance_meters);
+        $this->postJson('/api/v1/employee/tracking/batch', [...$payload, 'points' => [$end]])->assertOk();
+        $this->assertSame(2, $attendance->fresh()->total_distance_meters);
+        $this->assertSame(3, $attendance->fresh()->accepted_points_count);
+        $this->assertSame(2, app(DistanceCalculationService::class)->recalculate($attendance)->total_distance_meters);
     }
 
     public function test_employee_can_only_upload_to_own_attendance(): void
