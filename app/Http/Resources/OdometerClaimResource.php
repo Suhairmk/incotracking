@@ -10,7 +10,7 @@ class OdometerClaimResource extends JsonResource
     public function toArray(Request $request): array
     {
         $gpsDistance = $this->start_odometer_meters !== null && $this->relationLoaded('attendance')
-            ? $this->attendance?->total_distance_meters ?? $this->gps_distance_meters
+            ? $this->attendance?->recordedGpsDistanceMeters() ?? $this->gps_distance_meters
             : $this->gps_distance_meters;
 
         return [

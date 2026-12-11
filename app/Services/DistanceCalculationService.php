@@ -170,7 +170,12 @@ class DistanceCalculationService
             // Keep the anchor through short steps and GPS drift. Nearby fixes
             // can then add up to enough displacement to count across uploads.
             $activity = $hasUniformActivity ? $point->motion_activity : null;
-            if ($activity === 'stationary' && $meters <= max(8, $anchor->accuracy_meters, $point->accuracy_meters)) {
+            if ($activity === 'stationary') {
+                $anchor = $point;
+                $speedDistance = 0.0;
+                $hasContinuousSpeed = true;
+                $matcher?->flush();
+
                 continue;
             }
             $accuracy = max($anchor->accuracy_meters, $point->accuracy_meters);

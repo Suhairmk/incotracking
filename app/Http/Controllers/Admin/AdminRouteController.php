@@ -47,7 +47,11 @@ class AdminRouteController extends Controller
 
         $points = LocationPoint::query()
             ->where('attendance_id', $attendance->id)
-            ->where('quality_status', LocationQuality::Accepted->value);
+            ->where('quality_status', LocationQuality::Accepted->value)
+            ->where('recorded_at', '>=', $attendance->workStartedAt()->format('Y-m-d H:i:s.v'));
+        if ($attendance->workEndedAt() !== null) {
+            $points->where('recorded_at', '<=', $attendance->workEndedAt()->format('Y-m-d H:i:s.v'));
+        }
         $throughPointId = (int) ($validated['through_point_id'] ?? (clone $points)->max('id'));
         $points->where('id', '<=', $throughPointId);
         $afterPointId = $validated['after_point_id'] ?? null;

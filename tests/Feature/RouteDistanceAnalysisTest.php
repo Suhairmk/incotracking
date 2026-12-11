@@ -44,6 +44,12 @@ class RouteDistanceAnalysisTest extends TestCase
         $this->assertSame(984, $shift->total_distance_meters);
         $this->assertEqualsWithDelta(912, $summary['gps_meters'], 2);
 
+        $this->postJson("/api/v1/employee/attendance/{$shift->id}/odometer", [
+            'start_odometer_km' => 100,
+            'odometer_km' => 103,
+        ])->assertSuccessful()->assertJsonPath('data.gps_distance_meters', $summary['gps_meters']);
+        $this->assertSame(984, $shift->refresh()->total_distance_meters);
+
         $this->upload($shift, array_slice($points, 42))->assertJsonPath('data.duplicate_count', 41);
         $this->artisan('tracking:finalize-routes')->assertSuccessful();
         $this->assertSame(984, $shift->refresh()->total_distance_meters);
@@ -75,6 +81,33 @@ class RouteDistanceAnalysisTest extends TestCase
         $this->assertLessThan(10, $summary['coverage_percent']);
         $this->assertEqualsWithDelta(100, $shift->total_distance_meters, 3);
         $this->assertSame($summary['gps_meters'], $shift->total_distance_meters);
+    }
+
+    public function test_native_points_only_measure_authorized_work_and_stationary_drift_adds_no_distance(): void
+    {
+        $start = CarbonImmutable::now('UTC')->subMinutes(8)->startOfSecond();
+        $shift = $this->completedShift($start, 150);
+        $shift->forceFill(['tracking_pause_windows' => [
+            [$start->addSeconds(60)->toISOString(), $start->addSeconds(100)->toISOString()],
+        ]])->save();
+        $points = [
+            $this->point($start->subSeconds(4), 10),
+            array_replace($this->point($start->addSecond(), 10), ['motion_activity' => 'stationary']),
+            array_replace($this->point($start->addSeconds(11), 10.00022), ['motion_activity' => 'stationary']),
+            $this->point($start->addSeconds(70), 10.005),
+            $this->point($start->addSeconds(152), 10.01),
+        ];
+
+        $this->upload($shift, $points)
+            ->assertJsonPath('data.accepted_count', 2)
+            ->assertJsonPath('data.rejected.0.reason', 'before_attendance')
+            ->assertJsonPath('data.rejected.1.reason', 'during_pause')
+            ->assertJsonPath('data.rejected.2.reason', 'after_attendance');
+        $shift = app(DistanceCalculationService::class)->recalculate($shift);
+
+        $this->assertSame(0, $shift->total_distance_meters);
+        $this->assertSame(10, $shift->tracking_analysis['covered_seconds']);
+        $this->assertSame(110, $shift->tracking_analysis['working_seconds']);
     }
 
     private function completedShift(CarbonImmutable $start, int $seconds): Attendance

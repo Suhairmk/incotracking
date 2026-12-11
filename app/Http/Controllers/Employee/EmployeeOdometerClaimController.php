@@ -73,7 +73,7 @@ class EmployeeOdometerClaimController extends Controller
             'work_date' => $attendance->work_date,
             'odometer_meters' => $readingMeters,
             'start_odometer_meters' => $startReading,
-            'gps_distance_meters' => (int) $attendance->total_distance_meters,
+            'gps_distance_meters' => $attendance->recordedGpsDistanceMeters(),
             'status' => OdometerClaimStatus::Pending,
             'admin_notes' => null,
             'reviewed_by' => null,

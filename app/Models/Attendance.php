@@ -130,6 +130,11 @@ class Attendance extends Model
         return $this->status === AttendanceStatus::Active;
     }
 
+    public function recordedGpsDistanceMeters(): int
+    {
+        return (int) round($this->gps_distance_precise ?? $this->total_distance_meters);
+    }
+
     public function isPaused(): bool
     {
         return $this->isActive() && $this->paused_at !== null;

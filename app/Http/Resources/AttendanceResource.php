@@ -67,6 +67,7 @@ class AttendanceResource extends JsonResource
                 ], false) : null,
             ] : null,
             'total_distance_meters' => (int) $this->total_distance_meters,
+            'recorded_gps_distance_meters' => $this->resource->recordedGpsDistanceMeters(),
             'total_distance_km' => round($this->total_distance_meters / 1000, 3),
             'total_working_seconds' => (int) $this->total_working_seconds,
             'total_paused_seconds' => (int) $this->total_paused_seconds,

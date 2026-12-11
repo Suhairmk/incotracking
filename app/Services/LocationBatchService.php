@@ -59,6 +59,7 @@ class LocationBatchService
         $latest = $attendance->status === AttendanceStatus::Completed
             ? ($attendance->workEndedAt() ?? $now)->copy()->addMinutes(10)
             : $now->addMinutes(5);
+        $pauseWindows = RouteCoverage::pauseWindows($attendance);
 
         foreach ($unique as $clientId => $point) {
             if (isset($existingLookup[$clientId])) {
@@ -68,6 +69,9 @@ class LocationBatchService
             $recordedAt = CarbonImmutable::parse($point['recorded_at'], 'UTC')->utc();
             $accuracy = (int) round((float) $point['accuracy_meters']);
             $speedKmh = isset($point['speed_kmh']) ? (float) $point['speed_kmh'] : null;
+            $native = isset($point['motion_activity']);
+            $sampleEarliest = $native ? $attendance->workStartedAt() : $earliest;
+            $sampleLatest = $native ? ($attendance->workEndedAt() ?? $latest) : $latest;
 
             $reason = null;
 
@@ -77,12 +81,21 @@ class LocationBatchService
                 $reason = 'poor_accuracy';
             } elseif ($speedKmh !== null && $speedKmh > (float) config('tracking.max_speed_kmh', 180)) {
                 $reason = 'impossible_speed';
-            } elseif ($recordedAt->lessThan($earliest)) {
+            } elseif ($recordedAt->lessThan($sampleEarliest)) {
                 $reason = 'before_attendance';
-            } elseif ($recordedAt->greaterThan($latest)) {
+            } elseif ($recordedAt->greaterThan($sampleLatest)) {
                 $reason = 'after_attendance';
             } elseif ($recordedAt->lessThan($now->subDays((int) config('tracking.history_max_days', 30)))) {
                 $reason = 'too_old';
+            }
+            if ($reason === null && $native) {
+                $fixTime = (float) $recordedAt->format('U.u');
+                foreach ($pauseWindows as [$start, $end]) {
+                    if ($fixTime >= $start && $fixTime < $end) {
+                        $reason = 'during_pause';
+                        break;
+                    }
+                }
             }
 
             $quality = $reason === null
