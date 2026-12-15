@@ -23,6 +23,7 @@ class Order extends Model
         'revision',
         'business_date',
         'total_paise',
+        'cash_discount_paise',
         'subtotal_paise',
         'tax_paise',
         'tax_rate_bp',
@@ -43,6 +44,7 @@ class Order extends Model
             'revision' => 'integer',
             'business_date' => 'date',
             'total_paise' => 'integer',
+            'cash_discount_paise' => 'integer',
             'subtotal_paise' => 'integer',
             'tax_paise' => 'integer',
             'tax_rate_bp' => 'integer',
@@ -55,7 +57,7 @@ class Order extends Model
 
     public function shop(): BelongsTo
     {
-        return $this->belongsTo(Shop::class);
+        return $this->belongsTo(Shop::class)->withTrashed();
     }
 
     public function employee(): BelongsTo

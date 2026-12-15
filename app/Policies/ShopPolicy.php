@@ -53,7 +53,7 @@ class ShopPolicy
     public function viewCredit(User $user, Shop $shop): bool
     {
         return $user->isAdmin()
-            || ($shop->is_visible_to_field && $this->assignedTo($user, $shop));
+            || (! $shop->trashed() && $shop->is_visible_to_field && $this->assignedTo($user, $shop));
     }
 
     /**
@@ -62,8 +62,7 @@ class ShopPolicy
      */
     public function updateCredit(User $user, Shop $shop): bool
     {
-        return $user->isAdmin()
-            || ($shop->is_visible_to_field && $this->assignedTo($user, $shop));
+        return $this->viewCredit($user, $shop);
     }
 
     /**

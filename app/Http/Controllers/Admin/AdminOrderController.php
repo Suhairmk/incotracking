@@ -50,6 +50,7 @@ class AdminOrderController extends EmployeeOrderController
         $validated = $request->validate([
             'status' => ['nullable', 'in:pending,delivered,cancelled'],
             'with_gst' => ['sometimes', 'boolean'],
+            'shop_type' => ['nullable', 'in:shop,dealer'],
             'shop_id' => ['nullable', 'integer', 'exists:shops,id'],
             'employee_id' => ['nullable', 'integer', 'exists:users,id'],
             'q' => ['nullable', 'string', 'max:120'],
@@ -64,6 +65,10 @@ class AdminOrderController extends EmployeeOrderController
 
         if (isset($validated['with_gst'])) {
             $query->where('with_gst', (bool) $validated['with_gst']);
+        }
+
+        if (isset($validated['shop_type'])) {
+            $query->whereHas('shop', fn ($shop) => $shop->where('type', $validated['shop_type']));
         }
 
         $paginator = $query->paginate((int) ($validated['per_page'] ?? 20))->withQueryString();

@@ -56,7 +56,10 @@ class CorrectOrderGstSurcharge extends Command
                 $includedTax += $tax;
             }
 
-            if ($items->isEmpty() || $order->total_paise !== $recordedTotal) {
+            $discount = $order->cash_discount_paise ?? 0;
+            $recordedTotal -= $discount;
+            $quotedTotal -= $discount;
+            if ($items->isEmpty() || $order->total_paise !== $recordedTotal || $quotedTotal < 0) {
                 $this->error('The saved order and line totals require manual review.');
 
                 return self::FAILURE;
@@ -91,6 +94,9 @@ class CorrectOrderGstSurcharge extends Command
                 $item->update(['line_total_paise' => $subtotal, 'line_tax_paise' => $tax]);
             }
 
+            if ($discount > 0) {
+                $includedTax = Tax::includedLineTax($quotedTotal, $order->tax_rate_bp ?? 0);
+            }
             $order->update([
                 'total_paise' => $quotedTotal,
                 'subtotal_paise' => $quotedTotal - $includedTax,

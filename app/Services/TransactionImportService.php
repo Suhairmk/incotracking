@@ -66,7 +66,7 @@ class TransactionImportService
             );
         }
 
-        $knownShops = Shop::query()->get(['id', 'name', 'location_name', 'gst_number'])->keyBy('id');
+        $knownShops = Shop::withTrashed()->get(['id', 'name', 'location_name', 'gst_number', 'deleted_at'])->keyBy('id');
 
         // One pass over what is already imported, so the preview can grey out
         // transactions a previous import already wrote.
@@ -124,8 +124,8 @@ class TransactionImportService
     private function commitRows(array $rows, User $actor, string $statementDate, bool $billingOnly): array
     {
         // Resolve against the current directory and serialize competing imports.
-        $knownShops = Shop::query()->orderBy('id')->lockForUpdate()
-            ->get(['id', 'name', 'location_name', 'gst_number', 'credit_last_transaction_details', 'is_visible_to_field'])->keyBy('id');
+        $knownShops = Shop::withTrashed()->orderBy('id')->lockForUpdate()
+            ->get(['id', 'name', 'location_name', 'gst_number', 'credit_last_transaction_details', 'is_visible_to_field', 'deleted_at'])->keyBy('id');
         $createdShops = 0;
         $createdEntries = 0;
         $updatedEntries = 0;
@@ -630,6 +630,12 @@ class TransactionImportService
         $areaMatches = $matches->filter(fn (Shop $shop): bool => $this->normaliseName($shop->location_name) === $areaKey);
         if ($areaMatches->count() === 1) {
             return $areaMatches->first();
+        }
+
+        $activeMatches = ($areaMatches->isNotEmpty() ? $areaMatches : $matches)
+            ->reject(fn (Shop $shop): bool => $shop->trashed());
+        if ($activeMatches->count() === 1) {
+            return $activeMatches->first();
         }
 
         throw new RuntimeException('Multiple shops match "'.$name.'". Correct the matching shop names or areas in the directory before syncing.');

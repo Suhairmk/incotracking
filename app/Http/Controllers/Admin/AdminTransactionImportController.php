@@ -123,7 +123,7 @@ class AdminTransactionImportController extends Controller
             'shop_id' => ['nullable', 'integer', 'exists:shops,id'],
         ]);
 
-        $shops = Shop::query()
+        $shops = Shop::withTrashed()
             ->when($validated['shop_id'] ?? null, fn ($query, $id) => $query->whereKey($id))
             ->with('creditEntries')
             ->orderBy('name')

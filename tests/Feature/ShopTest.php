@@ -2,9 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Models\Order;
+use App\Models\Product;
 use App\Models\Shop;
+use App\Models\ShopCreditEntry;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -325,6 +329,65 @@ class ShopTest extends TestCase
         $this->deleteJson("/api/v1/employee/shops/{$first->id}")->assertForbidden();
         $this->deleteJson("/api/v1/admin/shops/{$first->id}")->assertOk();
         $this->assertDatabaseMissing('shops', ['id' => $first->id]);
+    }
+
+    public function test_admin_removes_a_shop_with_history_and_can_still_access_its_orders_and_ledger(): void
+    {
+        $staff = User::factory()->create();
+        $shop = Shop::factory()->for($staff, 'creator')->create();
+        $order = Order::factory()->for($shop)->create(['employee_id' => $staff->id]);
+        $entry = ShopCreditEntry::factory()->for($shop)->create([
+            'type' => ShopCreditEntry::TYPE_OPENING,
+            'amount_paise' => 2_500,
+        ]);
+        $product = Product::factory()->create();
+        $admin = User::factory()->admin()->create();
+        Sanctum::actingAs($admin);
+
+        $this->deleteJson("/api/v1/admin/shops/{$shop->id}")->assertOk();
+
+        $this->assertSoftDeleted($shop);
+        $this->getJson('/api/v1/admin/shops')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/v1/admin/shops?archived=1')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $shop->id)
+            ->assertJsonPath('data.0.is_archived', true);
+        $this->getJson("/api/v1/admin/orders/{$order->id}")
+            ->assertOk()->assertJsonPath('data.shop.name', $shop->name);
+        $this->getJson("/api/v1/admin/shops/{$shop->id}/credit")
+            ->assertOk()->assertJsonPath('data.0.id', $entry->id);
+        $this->postJson("/api/v1/admin/shops/{$shop->id}/credit", [
+            'type' => ShopCreditEntry::TYPE_RECEIPT,
+            'amount_paise' => 500,
+            'entry_date' => now()->toDateString(),
+        ])->assertCreated()->assertJsonPath('balance_paise', 2_000);
+
+        $this->postJson('/api/v1/admin/orders', [
+            'shop_id' => $shop->id,
+            'client_order_id' => (string) Str::ulid(),
+            'device_created_at' => now()->toIso8601String(),
+            'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price_paise' => 500]],
+        ])->assertUnprocessable();
+        $this->patchJson("/api/v1/admin/orders/{$order->id}/status", ['status' => 'cancelled'])
+            ->assertOk()->assertJsonPath('data.status', 'cancelled');
+
+        Sanctum::actingAs($staff);
+        $this->getJson('/api/v1/employee/reference-data')->assertOk()->assertJsonCount(0, 'data.shops');
+        $this->getJson("/api/v1/employee/shops/{$shop->id}/credit")->assertNotFound();
+        $this->deleteJson("/api/v1/employee/credit/{$entry->id}")->assertForbidden();
+    }
+
+    public function test_admin_removes_a_shop_whose_only_history_is_a_deleted_credit_entry(): void
+    {
+        $shop = Shop::factory()->create();
+        $entry = ShopCreditEntry::factory()->for($shop)->create();
+        $entry->delete();
+        Sanctum::actingAs(User::factory()->admin()->create());
+
+        $this->deleteJson("/api/v1/admin/shops/{$shop->id}")->assertOk();
+
+        $this->assertSoftDeleted($shop);
+        $this->assertSoftDeleted($entry);
     }
 
     public function test_shop_validation_is_enforced(): void

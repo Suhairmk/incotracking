@@ -90,7 +90,7 @@ class ShopCreditEntry extends Model
 
     public function shop(): BelongsTo
     {
-        return $this->belongsTo(Shop::class);
+        return $this->belongsTo(Shop::class)->withTrashed();
     }
 
     public function order(): BelongsTo
@@ -145,7 +145,7 @@ class ShopCreditEntry extends Model
             ->where('shop_id', $shopId)
             ->sum('amount_paise');
 
-        Shop::query()->whereKey($shopId)->update([
+        Shop::withTrashed()->whereKey($shopId)->update([
             'credit_balance_paise' => (int) $balance,
         ]);
     }

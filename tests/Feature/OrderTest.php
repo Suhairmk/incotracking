@@ -201,6 +201,29 @@ class OrderTest extends TestCase
             ->assertJsonPath('data.0.with_gst', true);
     }
 
+    public function test_administrators_can_combine_customer_type_and_gst_filters(): void
+    {
+        $this->shop->update(['type' => Shop::TYPE_SHOP]);
+        $dealer = Shop::factory()->dealer()->create();
+        $expected = [];
+        foreach ([$this->shop, $dealer] as $customer) {
+            foreach ([0, 1] as $withGst) {
+                $expected[$customer->type][$withGst] = Order::factory()->for($customer)->create(['with_gst' => $withGst])->id;
+            }
+        }
+        $dealer->delete();
+
+        Sanctum::actingAs($this->admin);
+        foreach ($expected as $type => $orders) {
+            foreach ($orders as $withGst => $id) {
+                $this->getJson("/api/v1/admin/orders?with_gst={$withGst}&shop_type={$type}&per_page=1")
+                    ->assertOk()
+                    ->assertJsonPath('meta.total', 1)
+                    ->assertJsonPath('data.0.id', $id);
+            }
+        }
+    }
+
     public function test_admin_deletion_permanently_removes_the_order_its_notification_and_its_sale(): void
     {
         Queue::fake();
@@ -337,6 +360,60 @@ class OrderTest extends TestCase
         $this->assertSame(6700, $this->shop->fresh()->credit_balance_paise);
     }
 
+    public function test_cash_discount_updates_the_bill_credit_sale_and_sales_summary(): void
+    {
+        $product = Product::factory()->create(['price_paise' => 50000]);
+        $item = ['product_id' => $product->id, 'unit_price_paise' => 50000, 'quantity' => 2, 'free_quantity' => 3];
+
+        Sanctum::actingAs($this->employee);
+        $placed = $this->postJson('/api/v1/employee/orders', $this->orderPayload(['items' => [$item]]))
+            ->assertCreated()->assertJsonPath('data.cash_discount_paise', 0);
+        $id = $placed->json('data.id');
+        $employeeOrder = "/api/v1/employee/orders/{$id}";
+        $adminOrder = "/api/v1/admin/orders/{$id}";
+        $discount = ['revision' => 1, 'cash_discount_paise' => 10000];
+
+        Sanctum::actingAs(User::factory()->create());
+        $this->patchJson("{$employeeOrder}/cash-discount", $discount)->assertForbidden();
+
+        Sanctum::actingAs($this->employee);
+        $this->patchJson("{$employeeOrder}/cash-discount", [...$discount, 'cash_discount_paise' => 100001])
+            ->assertUnprocessable()->assertJsonValidationErrors('cash_discount_paise');
+        $this->patchJson("{$employeeOrder}/cash-discount", $discount)->assertOk()
+            ->assertJsonPath('data.revision', 2)
+            ->assertJsonPath('data.cash_discount_paise', 10000)
+            ->assertJsonPath('data.total_paise', 90000)
+            ->assertJsonPath('data.tax_paise', 13729)
+            ->assertJsonPath('data.subtotal_paise', 76271)
+            ->assertJsonPath('data.items.0.unit_price_paise', 50000)
+            ->assertJsonPath('data.items.0.quantity', 2)
+            ->assertJsonPath('data.items.0.free_quantity', 3);
+        $this->patchJson("{$employeeOrder}/cash-discount", $discount)->assertConflict();
+        $this->getJson('/api/v1/employee/reports/sales')->assertOk()->assertJsonPath('data.total_paise', 90000);
+        $this->assertSame(90000, $this->shop->fresh()->credit_balance_paise);
+        $sale = ShopCreditEntry::query()->where('order_id', $id)->sole();
+        $this->assertSame(90000, $sale->amount_paise);
+        $this->artisan('orders:correct-gst-surcharge', ['orderNumber' => $placed->json('data.order_number'), '--apply' => true])
+            ->expectsOutput('This order already matches its quoted prices.')
+            ->assertSuccessful();
+        $this->assertSame(90000, $sale->fresh()->amount_paise);
+
+        Sanctum::actingAs($this->admin);
+        $this->getJson('/api/v1/admin/reports/sales')->assertOk()->assertJsonPath('data.total_paise', 90000);
+        $item['id'] = $placed->json('data.items.0.id');
+        $this->putJson($adminOrder, ['revision' => 2, 'items' => [[...$item, 'unit_price_paise' => 1000]]])
+            ->assertUnprocessable()->assertJsonValidationErrors('cash_discount_paise');
+        $this->putJson($adminOrder, ['revision' => 2, 'items' => [[...$item, 'quantity' => 3]]])->assertOk()
+            ->assertJsonPath('data.cash_discount_paise', 10000)
+            ->assertJsonPath('data.total_paise', 140000);
+        $this->patchJson("{$adminOrder}/cash-discount", ['revision' => 3, 'cash_discount_paise' => 0])->assertOk()
+            ->assertJsonPath('data.cash_discount_paise', 0)
+            ->assertJsonPath('data.total_paise', 150000)
+            ->assertJsonPath('data.tax_paise', 22881);
+        $this->assertSame(150000, $sale->fresh()->amount_paise);
+        $this->assertSame(150000, $this->shop->fresh()->credit_balance_paise);
+    }
+
     public function test_a_cancelled_order_cannot_be_edited(): void
     {
         $order = Order::factory()->cancelled()->create(['employee_id' => $this->employee->id]);
@@ -346,6 +423,10 @@ class OrderTest extends TestCase
         $this->putJson("/api/v1/employee/orders/{$order->id}", [
             'revision' => 1,
             'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price_paise' => 1895]],
+        ])->assertConflict();
+        $this->patchJson("/api/v1/employee/orders/{$order->id}/cash-discount", [
+            'revision' => 1,
+            'cash_discount_paise' => 100,
         ])->assertConflict();
     }
 

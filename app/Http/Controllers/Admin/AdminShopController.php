@@ -32,6 +32,7 @@ class AdminShopController extends EmployeeShopController
             'mine' => ['nullable', 'boolean'],
             'created_by' => ['nullable', 'integer', 'exists:users,id'],
             'visible' => ['nullable', 'boolean'],
+            'archived' => ['sometimes', 'boolean'],
             'latitude' => ['nullable', 'numeric', 'between:-90,90'],
             'longitude' => ['nullable', 'numeric', 'between:-180,180'],
             'radius_km' => ['nullable', 'numeric', 'min:0.1', 'max:500'],
@@ -39,6 +40,9 @@ class AdminShopController extends EmployeeShopController
         ]);
 
         $query = $this->filteredQuery($validated, $request->user());
+        if ($validated['archived'] ?? false) {
+            $query->onlyTrashed();
+        }
 
         // The access badge on each row reads from the staff list, eager
         // loaded once for the page instead of once per shop.

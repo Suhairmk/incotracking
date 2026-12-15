@@ -112,6 +112,7 @@ Route::prefix('v1')->group(function () {
                 ->middleware('throttle:uploads');
             Route::get('orders/{order}', [EmployeeOrderController::class, 'show']);
             Route::put('orders/{order}', [EmployeeOrderController::class, 'update']);
+            Route::patch('orders/{order}/cash-discount', [EmployeeOrderController::class, 'updateCashDiscount']);
             Route::patch('orders/{order}/status', [EmployeeOrderController::class, 'updateStatus']);
 
             Route::get('performance', EmployeePerformanceController::class);
@@ -151,7 +152,7 @@ Route::prefix('v1')->group(function () {
             Route::get('shops', [AdminShopController::class, 'index']);
             Route::get('shops/gst-check', [AdminShopController::class, 'gstCheck']);
             Route::post('shops', [AdminShopController::class, 'store']);
-            Route::get('shops/{shop}', [AdminShopController::class, 'show']);
+            Route::get('shops/{shop}', [AdminShopController::class, 'show'])->withTrashed();
             Route::put('shops/{shop}', [AdminShopController::class, 'update']);
             Route::delete('shops/{shop}', [AdminShopController::class, 'destroy']);
             Route::get('shops/{shop}/access', [AdminShopController::class, 'showAccess']);
@@ -162,8 +163,8 @@ Route::prefix('v1')->group(function () {
             Route::post('credit-import/billing-details', [AdminTransactionImportController::class, 'updateBillingDetails']);
             Route::get('credit-export', [AdminTransactionImportController::class, 'export']);
 
-            Route::get('shops/{shop}/credit', [AdminShopCreditController::class, 'index']);
-            Route::post('shops/{shop}/credit', [AdminShopCreditController::class, 'store']);
+            Route::get('shops/{shop}/credit', [AdminShopCreditController::class, 'index'])->withTrashed();
+            Route::post('shops/{shop}/credit', [AdminShopCreditController::class, 'store'])->withTrashed();
             Route::put('credit/{entry}', [AdminShopCreditController::class, 'update']);
             Route::delete('credit/{entry}', [AdminShopCreditController::class, 'destroy']);
 
@@ -176,6 +177,7 @@ Route::prefix('v1')->group(function () {
             Route::post('orders', [AdminOrderController::class, 'store']);
             Route::get('orders/{order}', [AdminOrderController::class, 'show']);
             Route::put('orders/{order}', [AdminOrderController::class, 'update']);
+            Route::patch('orders/{order}/cash-discount', [AdminOrderController::class, 'updateCashDiscount']);
             Route::patch('orders/{order}/status', [AdminOrderController::class, 'updateStatus']);
             Route::delete('orders/{order}', [AdminOrderController::class, 'destroy'])->whereNumber('order');
 

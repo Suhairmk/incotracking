@@ -85,7 +85,9 @@ class EmployeeOrderController extends Controller
             // Only a shop this executive may actually see can be ordered
             // from. Checked here rather than in the request so a retried
             // offline upload still lands after the shop was hidden.
-            $this->authorize('view', Shop::query()->findOrFail($data['shop_id']));
+            $shop = Shop::query()->find($data['shop_id']);
+            abort_if($shop === null, 422, 'This shop is no longer in the directory.');
+            $this->authorize('view', $shop);
 
             try {
                 $order = DB::transaction(function () use ($data, $actor, $clientOrderId, $notifications): Order {
@@ -163,20 +165,14 @@ class EmployeeOrderController extends Controller
     {
         $data = $request->validated();
         $order = DB::transaction(function () use ($order, $data): Order {
-            $saved = Order::query()->lockForUpdate()->findOrFail($order->id);
-            abort_if($saved->status === OrderStatus::Cancelled, 409, 'Cancelled orders cannot be edited.');
-            abort_if($saved->revision !== (int) $data['revision'], 409, 'This order has changed. Reopen it to get the latest details.');
-
-            Shop::query()->lockForUpdate()->findOrFail($saved->shop_id);
+            $saved = $this->lockOrderForEdit($order, (int) $data['revision']);
             $this->saveItemsAndTotals($saved, $data['items'], $saved->tax_rate_bp ?? 0);
             $saved->update([
                 'revision' => $saved->revision + 1,
                 'notes' => filled($data['notes'] ?? null) ? trim($data['notes']) : null,
             ]);
 
-            $this->orderSales($saved)->get()->each(
-                fn (ShopCreditEntry $entry) => $entry->update(['amount_paise' => $saved->total_paise]),
-            );
+            $this->updateLinkedSales($saved);
 
             return $saved;
         }, 3);
@@ -185,6 +181,61 @@ class EmployeeOrderController extends Controller
             'data' => new OrderResource($order->load(self::RELATIONS)),
             'message' => 'Order updated.',
         ]);
+    }
+
+    public function updateCashDiscount(Request $request, Order $order): JsonResponse
+    {
+        abort_unless($request->user()->is_active, 403);
+        $this->authorize('update', $order);
+        $validated = $request->validate([
+            'revision' => ['required', 'integer', 'min:1'],
+            'cash_discount_paise' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $order = DB::transaction(function () use ($order, $validated): Order {
+            $saved = $this->lockOrderForEdit($order, (int) $validated['revision']);
+            $items = $saved->items()->get();
+            $gross = 0;
+            $lineTax = 0;
+
+            abort_if($items->isEmpty(), 409, 'Add order items before setting a cash discount.');
+            foreach ($items as $item) {
+                $quoted = $item->unit_price_paise * $item->quantity;
+                abort_if($item->grossTotalPaise() !== $quoted, 409, 'Correct the saved order prices before setting a cash discount.');
+                $gross += $quoted;
+                $lineTax += $item->line_tax_paise ?? 0;
+            }
+            abort_if($saved->total_paise + ($saved->cash_discount_paise ?? 0) !== $gross, 409, 'Correct the saved order prices before setting a cash discount.');
+
+            $this->saveTotals($saved, $gross, $lineTax, $saved->tax_rate_bp ?? 0, (int) $validated['cash_discount_paise']);
+            $saved->increment('revision');
+            $this->updateLinkedSales($saved);
+
+            return $saved;
+        }, 3);
+
+        return response()->json([
+            'data' => new OrderResource($order->load(self::RELATIONS)),
+            'message' => 'Cash discount updated.',
+        ]);
+    }
+
+    private function lockOrderForEdit(Order $order, int $revision): Order
+    {
+        $saved = Order::query()->lockForUpdate()->findOrFail($order->id);
+        abort_if($saved->status === OrderStatus::Cancelled, 409, 'Cancelled orders cannot be edited.');
+        abort_if($saved->revision !== $revision, 409, 'This order has changed. Reopen it to get the latest details.');
+
+        Shop::withTrashed()->lockForUpdate()->findOrFail($saved->shop_id);
+
+        return $saved;
+    }
+
+    private function updateLinkedSales(Order $order): void
+    {
+        $this->orderSales($order)->get()->each(
+            fn (ShopCreditEntry $entry) => $entry->update(['amount_paise' => $order->total_paise]),
+        );
     }
 
     /**
@@ -384,9 +435,23 @@ class EmployeeOrderController extends Controller
             $order->items()->whereKey($removedIds)->delete();
         }
 
+        $this->saveTotals($order, $total, $tax, $rateBp, $order->cash_discount_paise ?? 0);
+    }
+
+    private function saveTotals(Order $order, int $gross, int $lineTax, int $rateBp, int $discount): void
+    {
+        if ($discount > $gross) {
+            throw ValidationException::withMessages([
+                'cash_discount_paise' => 'The cash discount cannot exceed the items total.',
+            ]);
+        }
+
+        $payable = $gross - $discount;
+        $tax = $discount > 0 ? Tax::includedLineTax($payable, $rateBp) : $lineTax;
         $order->update([
-            'total_paise' => $total,
-            'subtotal_paise' => $total - $tax,
+            'cash_discount_paise' => $discount,
+            'total_paise' => $payable,
+            'subtotal_paise' => $payable - $tax,
             'tax_paise' => $tax,
             'tax_rate_bp' => $rateBp,
         ]);
@@ -425,7 +490,7 @@ class EmployeeOrderController extends Controller
 
     protected function withdrawOrderSale(Order $order, bool $permanently = false): void
     {
-        Shop::query()->lockForUpdate()->findOrFail($order->shop_id);
+        Shop::withTrashed()->lockForUpdate()->findOrFail($order->shop_id);
 
         $sales = $this->orderSales($order);
         if ($permanently) {

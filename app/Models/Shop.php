@@ -8,11 +8,12 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 
 class Shop extends Model
 {
-    use HasFactory;
+    use HasFactory, SoftDeletes;
 
     public const TYPE_SHOP = 'shop';
 
@@ -58,6 +59,11 @@ class Shop extends Model
             ->orderByDesc('id');
     }
 
+    public function orders(): HasMany
+    {
+        return $this->hasMany(Order::class);
+    }
+
     /**
      * The executives this shop is shared with. Administrators are not listed
      * here: they can open every shop regardless of this table.
@@ -101,7 +107,7 @@ class Shop extends Model
     public static function grantVisibleShopsTo(iterable $employeeIds): void
     {
         $now = now();
-        $shopIds = DB::table('shops')->where('is_visible_to_field', true)->pluck('id');
+        $shopIds = static::query()->where('is_visible_to_field', true)->pluck('id');
         $rows = [];
 
         foreach ($employeeIds as $employeeId) {

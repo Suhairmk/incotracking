@@ -28,6 +28,7 @@ class ShopResource extends JsonResource
             // Field visibility: administrators hide a shop from every
             // executive's directory; only administrators ever see it then.
             'is_visible_to_field' => (bool) $this->is_visible_to_field,
+            'is_archived' => $this->resource->trashed(),
             // Present only when the list was queried with the staff relation,
             // so the directory never pays for it per row.
             'assigned_employee_ids' => $this->relationLoaded('staff')

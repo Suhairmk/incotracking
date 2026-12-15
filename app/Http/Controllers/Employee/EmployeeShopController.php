@@ -14,6 +14,7 @@ use App\Support\WhatsAppNumber;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class EmployeeShopController extends Controller
 {
@@ -126,7 +127,20 @@ class EmployeeShopController extends Controller
     public function destroy(Request $request, Shop $shop): JsonResponse
     {
         $this->authorize('delete', $shop);
-        $shop->delete();
+        DB::transaction(function () use ($shop): void {
+            $current = Shop::withTrashed()->lockForUpdate()->findOrFail($shop->id);
+            if ($current->trashed()) {
+                return;
+            }
+
+            if ($current->orders()->exists() || $current->creditEntries()->withTrashed()->exists()) {
+                $current->delete();
+
+                return;
+            }
+
+            $current->forceDelete();
+        }, 3);
 
         return response()->json(['message' => 'Shop removed from the directory.']);
     }
