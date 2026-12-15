@@ -8,6 +8,7 @@ use App\Services\RoadMatchingService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class MatchRecordedRoutes extends Command
 {
@@ -47,12 +48,12 @@ class MatchRecordedRoutes extends Command
         $distance->measure($shift, true, $matcher);
         $matches = $matcher->finish();
 
-        DB::transaction(function () use ($shift, $matcher, $matches, $analysis): void {
+        $logContext = DB::transaction(function () use ($shift, $matcher, $matches, $analysis): ?array {
             $current = Attendance::query()->lockForUpdate()->findOrFail($shift->id);
             if ($current->distance_needs_recalc
                 || $current->tracking_input_version !== $shift->tracking_input_version
                 || ($current->tracking_analysis['revision'] ?? null) !== $analysis['revision']) {
-                return;
+                return null;
             }
             $attempt = (int) ($analysis['road_match_attempt'] ?? 0);
             if ($matcher->unavailable && $attempt < 3) {
@@ -63,12 +64,12 @@ class MatchRecordedRoutes extends Command
                     'road_match_due_at' => now('UTC')->addMinutes([2, 10, 30][$attempt]),
                 ])->save();
 
-                return;
+                return ['road_match_status' => 'retrying', 'attempt' => $attempt + 1];
             }
             if ($matches['pending'] && ! $matcher->unavailable) {
                 $current->forceFill(['road_match_due_at' => now('UTC')->addMinute()])->save();
 
-                return;
+                return null;
             }
 
             $fallback = max(0, (float) $current->gps_distance_precise - $matches['replaced_meters']);
@@ -84,6 +85,21 @@ class MatchRecordedRoutes extends Command
                 'tracking_analysis' => $analysis,
                 'road_match_due_at' => null,
             ])->save();
+
+            return [
+                'road_match_status' => $analysis['road_match_status'],
+                'gps_distance_meters' => $current->recordedGpsDistanceMeters(),
+                'matched_meters' => $analysis['matched_meters'],
+                'fallback_gps_meters' => $analysis['fallback_gps_meters'],
+                'total_distance_meters' => $current->total_distance_meters,
+            ];
         }, 3);
+
+        if ($logContext !== null) {
+            Log::channel('gps')->info('tracking.road_match', $logContext + [
+                'employee_id' => $shift->employee_id,
+                'attendance_id' => $shift->id,
+            ]);
+        }
     }
 }

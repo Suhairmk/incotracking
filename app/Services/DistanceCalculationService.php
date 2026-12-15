@@ -8,6 +8,7 @@ use App\Support\Geo;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class DistanceCalculationService
@@ -64,10 +65,27 @@ class DistanceCalculationService
             $values['road_match_due_at'] = $hasMatching ? now('UTC') : null;
         }
         $dirty = $attendance->forceFill($values)->getDirty();
-        if ($dirty !== [] && Attendance::query()->whereKey($attendance->id)
+        if ($dirty === []) {
+            return;
+        }
+
+        if (Attendance::query()->whereKey($attendance->id)
             ->where('tracking_input_version', $attendance->tracking_input_version)
             ->update($dirty) === 0) {
             $this->markForRecalculation($attendance);
+        } elseif ($recalculate) {
+            $analysis = $values['tracking_analysis'];
+            Log::channel('gps')->info('tracking.distance_recalculated', [
+                'employee_id' => $attendance->employee_id,
+                'attendance_id' => $attendance->id,
+                'shift_started_at' => $attendance->workStartedAt()->toISOString(),
+                'shift_ended_at' => $attendance->workEndedAt()?->toISOString(),
+                'gps_distance_meters' => $attendance->recordedGpsDistanceMeters(),
+                'coverage_percent' => $analysis['coverage_percent'],
+                'interruption_count' => $analysis['interruption_count'],
+                'interruptions' => array_slice($analysis['interruptions'], 0, 20),
+                'road_match_status' => $analysis['road_match_status'] ?? null,
+            ]);
         }
     }
 

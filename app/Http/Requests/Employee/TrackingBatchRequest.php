@@ -4,7 +4,9 @@ namespace App\Http\Requests\Employee;
 
 use App\Enums\TrackingState;
 use App\Rules\Ulid;
+use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 class TrackingBatchRequest extends FormRequest
@@ -41,5 +43,15 @@ class TrackingBatchRequest extends FormRequest
             'points.*.break_before' => ['sometimes', 'boolean'],
             'points.*.is_mock' => ['sometimes', 'boolean'],
         ];
+    }
+
+    protected function failedValidation(Validator $validator): void
+    {
+        Log::channel('gps')->warning('tracking.upload_invalid', [
+            'employee_id' => $this->user()?->id,
+            'error_count' => $validator->errors()->count(),
+        ]);
+
+        parent::failedValidation($validator);
     }
 }

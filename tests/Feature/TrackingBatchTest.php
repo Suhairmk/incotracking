@@ -113,6 +113,59 @@ class TrackingBatchTest extends TestCase
             ->assertJsonPath('data.points.2.latitude', 12.973);
     }
 
+    public function test_tracking_uploads_write_diagnostics_to_a_separate_daily_log(): void
+    {
+        $attendance = Attendance::factory()->create();
+        $disk = Storage::disk(config('filesystems.default'));
+        config(['logging.channels.gps_daily.path' => $disk->path('gps.log')]);
+        Sanctum::actingAs($attendance->employee);
+
+        $fix = now('UTC')->subMinute();
+        $payload = [
+            'start_client_id' => $attendance->start_client_id,
+            'batch_id' => (string) Str::ulid(),
+            'tracking_state' => 'moving',
+            'heartbeat' => true,
+            'points' => [
+                $this->point(12.9234567, 77.5987654, $fix, 8),
+                $this->point(12.9234567, 77.5987654, $fix, 120),
+            ],
+        ];
+
+        $this->postJson('/api/v1/employee/tracking/batch', $payload)
+            ->assertOk()->assertJsonPath('data.accepted_count', 1);
+
+        $files = $disk->files();
+        $this->assertCount(1, $files);
+        $this->assertMatchesRegularExpression('/^gps-\d{4}-\d{2}-\d{2}\.log$/', $files[0]);
+        $log = $disk->get($files[0]);
+        $this->assertStringContainsString('tracking.batch_processed', $log);
+        $this->assertStringContainsString($payload['batch_id'], $log);
+        $this->assertStringContainsString('"accepted_points":1', $log);
+        $this->assertStringContainsString('"rejected_by_reason":{"poor_accuracy":1}', $log);
+        $this->assertStringContainsString('"last_accepted_fix_at":"'.$fix->startOfSecond()->toISOString().'"', $log);
+        $this->assertStringNotContainsString('12.9234567', $log);
+        $this->assertStringNotContainsString('77.5987654', $log);
+    }
+
+    public function test_an_unwritable_gps_log_does_not_prevent_sync(): void
+    {
+        $attendance = Attendance::factory()->create();
+        $disk = Storage::disk(config('filesystems.default'));
+        $disk->put('blocked', 'This is a file');
+        config(['logging.channels.gps_daily.path' => $disk->path('blocked/gps.log')]);
+        Sanctum::actingAs($attendance->employee);
+
+        $this->postJson('/api/v1/employee/tracking/batch', [
+            'start_client_id' => $attendance->start_client_id,
+            'tracking_state' => 'stationary',
+            'heartbeat' => true,
+            'points' => [],
+        ])->assertOk();
+
+        $this->assertNotNull($attendance->fresh()->last_heartbeat_at);
+    }
+
     public function test_a_check_in_and_late_upload_keep_the_current_shifts_live_pin(): void
     {
         $employee = User::factory()->create();

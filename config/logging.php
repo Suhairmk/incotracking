@@ -73,6 +73,22 @@ return [
             'replace_placeholders' => true,
         ],
 
+        'gps' => [
+            'driver' => 'stack',
+            'name' => 'gps',
+            'channels' => ['gps_daily'],
+            'ignore_exceptions' => true,
+        ],
+
+        'gps_daily' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/gps.log'),
+            'level' => 'info',
+            'max_files' => 14,
+            'permission' => 0600,
+            'locking' => true,
+        ],
+
         'monthly' => [
             'driver' => 'monthly',
             'path' => storage_path('logs/laravel.log'),

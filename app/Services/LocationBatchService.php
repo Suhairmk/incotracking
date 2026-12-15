@@ -12,6 +12,7 @@ use App\Models\LocationPoint;
 use App\Support\Geo;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class LocationBatchService
@@ -37,6 +38,7 @@ class LocationBatchService
         $now = CarbonImmutable::now('UTC');
         $receivedAt = $now;
         $employeeId = $attendance->employee_id;
+        $reportedState = $state->value;
 
         $unique = [];
         foreach ($points as $point) {
@@ -205,6 +207,27 @@ class LocationBatchService
         }
 
         $attendance->refresh();
+
+        Log::channel('gps')->info('tracking.batch_processed', [
+            'employee_id' => $employeeId,
+            'attendance_id' => $attendance->id,
+            'batch_id' => $batchId ? Str::upper($batchId) : null,
+            'received_at' => $receivedAt->toISOString(),
+            'heartbeat' => $heartbeat,
+            'reported_state' => $reportedState,
+            'tracking_state' => $attendance->tracking_state?->value,
+            'received_points' => count($points),
+            'accepted_points' => $newAccepted,
+            'duplicate_points' => $duplicateCount,
+            'rejected_by_reason' => array_count_values(array_column($rejectedPreview, 'reason')),
+            'first_new_valid_fix_at' => $minNewAccepted?->toISOString(),
+            'last_new_valid_fix_at' => $newAcceptedTimes ? max($newAcceptedTimes)->toISOString() : null,
+            'last_accepted_fix_at' => $latestAccepted?->recorded_at->toISOString(),
+            'last_heartbeat_at' => $attendance->last_heartbeat_at?->toISOString(),
+            'late_points' => $hasLatePoints,
+            'recalculation_pending' => $attendance->distance_needs_recalc,
+            'gps_distance_meters' => $attendance->recordedGpsDistanceMeters(),
+        ]);
 
         if ($newAccepted > 0) {
             $this->logger->log('tracking.batch', null, $attendance, [

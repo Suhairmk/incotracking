@@ -9,6 +9,7 @@ use App\Services\ActivityLogger;
 use App\Services\NotificationService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 
 class DetectTrackingInterruptions extends Command
 {
@@ -45,6 +46,13 @@ class DetectTrackingInterruptions extends Command
                     if ($marked === 0) {
                         continue;
                     }
+                    Log::channel('gps')->warning('tracking.heartbeat_missing', [
+                        'employee_id' => $attendance->employee_id,
+                        'attendance_id' => $attendance->id,
+                        'last_heartbeat_at' => $attendance->last_heartbeat_at?->toISOString(),
+                        'last_accepted_fix_at' => $attendance->last_location_at?->toISOString(),
+                        'stale_after_minutes' => $minutes,
+                    ]);
                     $logger->log('tracking.interrupted', null, $attendance, [
                         'last_heartbeat_at' => $attendance->last_heartbeat_at?->toIso8601String(),
                     ]);
