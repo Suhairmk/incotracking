@@ -11,6 +11,7 @@ use App\Models\EmployeeLiveLocation;
 use App\Models\LocationPoint;
 use App\Support\Geo;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -26,6 +27,7 @@ class LocationBatchService
      * Persist a batch, acknowledge each record and update summaries.
      *
      * @param  array<int, array<string, mixed>>  $points
+     * @param  array<string, int|bool|string>  $recorder
      * @return array<string, mixed>
      */
     public function ingest(
@@ -34,11 +36,16 @@ class LocationBatchService
         TrackingState $state,
         ?string $batchId = null,
         bool $heartbeat = false,
+        array $recorder = [],
     ): array {
         $now = CarbonImmutable::now('UTC');
         $receivedAt = $now;
         $employeeId = $attendance->employee_id;
         $reportedState = $state->value;
+        $previousState = $attendance->tracking_state?->value;
+        $previousFixAt = $attendance->last_location_at;
+        $previousHeartbeatAt = $attendance->last_heartbeat_at;
+        $distanceBefore = $attendance->recordedGpsDistanceMeters();
 
         $unique = [];
         foreach ($points as $point) {
@@ -107,7 +114,7 @@ class LocationBatchService
             if ($reason !== null) {
                 $rejectedPreview[] = ['client_point_id' => $clientId, 'reason' => $reason];
             } else {
-                $newAcceptedTimes[] = $recordedAt;
+                $newAcceptedTimes[$clientId] = $recordedAt;
             }
 
             $rows[] = [
@@ -171,8 +178,9 @@ class LocationBatchService
             ->orderByDesc('id')
             ->first();
 
-        if ($heartbeat && $latestAccepted?->motion_activity !== null
-            && $latestAccepted->recorded_at->lt($now->subSeconds((int) config('tracking.native_gap_seconds', 25)))) {
+        $staleFix = $heartbeat && $latestAccepted?->motion_activity !== null
+            && $latestAccepted->recorded_at->lt($now->subSeconds((int) config('tracking.native_gap_seconds', 25)));
+        if ($staleFix) {
             $state = TrackingState::Interrupted;
         }
 
@@ -214,19 +222,30 @@ class LocationBatchService
             'batch_id' => $batchId ? Str::upper($batchId) : null,
             'received_at' => $receivedAt->toISOString(),
             'heartbeat' => $heartbeat,
+            'upload_type' => $points === [] ? 'heartbeat_only' : 'gps_points',
             'reported_state' => $reportedState,
+            'previous_tracking_state' => $previousState,
             'tracking_state' => $attendance->tracking_state?->value,
+            'heartbeat_fix_is_stale' => $staleFix,
+            'shift_status' => $attendance->status->value,
+            'shift_paused' => $attendance->isPaused(),
+            'seconds_since_previous_heartbeat' => $previousHeartbeatAt === null ? null : round($previousHeartbeatAt->diffInSeconds($now, false), 3),
             'received_points' => count($points),
+            'acknowledged_points' => count($acknowledged),
             'accepted_points' => $newAccepted,
             'duplicate_points' => $duplicateCount,
             'rejected_by_reason' => array_count_values(array_column($rejectedPreview, 'reason')),
             'first_new_valid_fix_at' => $minNewAccepted?->toISOString(),
             'last_new_valid_fix_at' => $newAcceptedTimes ? max($newAcceptedTimes)->toISOString() : null,
             'last_accepted_fix_at' => $latestAccepted?->recorded_at->toISOString(),
+            'latest_fix_age_seconds' => $latestAccepted === null ? null : round($latestAccepted->recorded_at->diffInSeconds($now, false), 3),
             'last_heartbeat_at' => $attendance->last_heartbeat_at?->toISOString(),
             'late_points' => $hasLatePoints,
             'recalculation_pending' => $attendance->distance_needs_recalc,
             'gps_distance_meters' => $attendance->recordedGpsDistanceMeters(),
+            'gps_distance_change_meters' => $attendance->recordedGpsDistanceMeters() - $distanceBefore,
+            'fix_details' => $this->describeFixes($rows, $newAcceptedTimes, $previousFixAt, $pauseWindows),
+            ...($recorder === [] ? [] : ['android_recorder' => $recorder]),
         ]);
 
         if ($newAccepted > 0) {
@@ -246,6 +265,81 @@ class LocationBatchService
             'server_time' => $now,
             'batch_id' => $batchId ? Str::upper($batchId) : null,
             'attendance' => $attendance,
+        ];
+    }
+
+    /**
+     * Describe quality and timing without copying coordinates into the file.
+     *
+     * @param  array<int, array<string, mixed>>  $rows
+     * @param  array<string, CarbonImmutable>  $acceptedTimes
+     * @param  list<array{0: float, 1: float}>  $pauseWindows
+     * @return array<string, mixed>
+     */
+    private function describeFixes(array $rows, array $acceptedTimes, ?CarbonInterface $previousFix, array $pauseWindows): array
+    {
+        usort($rows, fn (array $left, array $right): int => $left['recorded_at'] <=> $right['recorded_at']);
+        $activityCounts = [];
+        $rejectedExamples = [];
+        $gaps = [];
+        $gapCount = 0;
+        $longest = null;
+        $previous = $previousFix;
+        foreach ($rows as $row) {
+            $recordedAt = $acceptedTimes[$row['client_point_id']] ?? null;
+            if ($recordedAt === null) {
+                if (count($rejectedExamples) < 5) {
+                    $rejectedExamples[] = [
+                        'recorded_at_utc' => $row['recorded_at'],
+                        'reason' => $row['rejection_reason'],
+                        'accuracy_meters' => $row['accuracy_meters'],
+                        'speed_kmh' => $row['speed_cm_per_second'] === null ? null : round($row['speed_cm_per_second'] * 0.036, 2),
+                    ];
+                }
+
+                continue;
+            }
+
+            $activity = $row['motion_activity'] ?? 'legacy';
+            $activityCounts[$activity] = ($activityCounts[$activity] ?? 0) + 1;
+            $limit = (int) config('tracking.max_distance_gap_seconds', 60);
+            if ($row['motion_activity'] !== null) {
+                $limit = min($limit, (int) config('tracking.native_gap_seconds', 25));
+            }
+            $seconds = $previous?->diffInSeconds($recordedAt, false);
+            if ($seconds > 0) {
+                $longest = max($longest ?? 0, $seconds);
+            }
+            if ($row['break_before'] || $seconds > $limit) {
+                $gapCount++;
+                if (count($gaps) < 10) {
+                    $from = $seconds > 0 ? $previous : null;
+                    $overlapsPause = false;
+                    foreach ($pauseWindows as [$start, $end]) {
+                        if ($from !== null && (float) $from->format('U.u') < $end && (float) $recordedAt->format('U.u') > $start) {
+                            $overlapsPause = true;
+                            break;
+                        }
+                    }
+                    $gaps[] = [
+                        'from' => $from?->toISOString(),
+                        'to' => $recordedAt->toISOString(),
+                        'seconds' => $from === null ? null : round($seconds, 3),
+                        'join_limit_seconds' => $limit,
+                        'recorder_break_before' => $row['break_before'],
+                        'overlaps_work_pause' => $overlapsPause,
+                    ];
+                }
+            }
+            $previous = $recordedAt;
+        }
+
+        return [
+            'new_valid_fixes_by_activity' => $activityCounts,
+            'longest_fix_interval_seconds' => $longest === null ? null : round($longest, 3),
+            'submitted_fix_gap_count' => $gapCount,
+            'submitted_fix_gaps' => $gaps,
+            'rejected_examples' => $rejectedExamples,
         ];
     }
 

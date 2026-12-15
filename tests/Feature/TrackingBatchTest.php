@@ -121,19 +121,29 @@ class TrackingBatchTest extends TestCase
         Sanctum::actingAs($attendance->employee);
 
         $fix = now('UTC')->subMinute();
+        $recovered = $fix->copy()->addSeconds(41);
         $payload = [
             'start_client_id' => $attendance->start_client_id,
             'batch_id' => (string) Str::ulid(),
             'tracking_state' => 'moving',
             'heartbeat' => true,
+            'recorder' => [
+                'callbacks' => 7,
+                'recovery_attempts' => 1,
+                'last_problem' => 'gps_timeout',
+                'last_problem_at_ms' => $fix->getTimestamp() * 1000,
+                'background_location_allowed' => false,
+                'private_value' => 'must-never-appear-in-gps-logs',
+            ],
             'points' => [
-                $this->point(12.9234567, 77.5987654, $fix, 8),
+                $this->point(12.9234567, 77.5987654, $fix, 8) + ['motion_activity' => 'vehicle'],
                 $this->point(12.9234567, 77.5987654, $fix, 120),
+                $this->point(12.9234567, 77.5987654, $recovered, 8) + ['motion_activity' => 'vehicle', 'break_before' => true],
             ],
         ];
 
         $this->postJson('/api/v1/employee/tracking/batch', $payload)
-            ->assertOk()->assertJsonPath('data.accepted_count', 1);
+            ->assertOk()->assertJsonPath('data.accepted_count', 2);
 
         $files = $disk->files();
         $this->assertCount(1, $files);
@@ -141,9 +151,14 @@ class TrackingBatchTest extends TestCase
         $log = $disk->get($files[0]);
         $this->assertStringContainsString('tracking.batch_processed', $log);
         $this->assertStringContainsString($payload['batch_id'], $log);
-        $this->assertStringContainsString('"accepted_points":1', $log);
+        $this->assertStringContainsString('"accepted_points":2', $log);
         $this->assertStringContainsString('"rejected_by_reason":{"poor_accuracy":1}', $log);
-        $this->assertStringContainsString('"last_accepted_fix_at":"'.$fix->startOfSecond()->toISOString().'"', $log);
+        $this->assertStringContainsString('"last_accepted_fix_at":"'.$recovered->startOfSecond()->toISOString().'"', $log);
+        $this->assertStringContainsString('"submitted_fix_gap_count":1', $log);
+        $this->assertStringContainsString('"seconds":41', $log);
+        $this->assertStringContainsString('"last_problem":"gps_timeout"', $log);
+        $this->assertStringContainsString('"background_location_allowed":false', $log);
+        $this->assertStringNotContainsString('must-never-appear-in-gps-logs', $log);
         $this->assertStringNotContainsString('12.9234567', $log);
         $this->assertStringNotContainsString('77.5987654', $log);
     }

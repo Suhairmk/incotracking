@@ -57,6 +57,7 @@ class EmployeeTrackingController extends Controller
                 TrackingState::from($data['tracking_state']),
                 $context['batch_id'],
                 (bool) ($data['heartbeat'] ?? false),
+                $request->recorderDiagnostics(),
             );
         } catch (Throwable $exception) {
             Log::channel('gps')->error('tracking.upload_failed', $context + [

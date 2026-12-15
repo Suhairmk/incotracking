@@ -13,6 +13,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -120,6 +121,7 @@ class AttendanceService
             'work_date' => $workDate,
             'accuracy_meters' => (int) $data['accuracy_meters'],
         ]);
+        $this->logTrackingTransition('tracking.shift_started', $attendance, $deviceRecordedAt);
 
         return ['attendance' => $attendance->load('employee'), 'created' => true];
     }
@@ -258,6 +260,7 @@ class AttendanceService
             'total_working_seconds' => $attendance->total_working_seconds,
             'total_paused_seconds' => (int) $attendance->total_paused_seconds,
         ]);
+        $this->logTrackingTransition('tracking.shift_ended', $attendance, $deviceAt);
 
         return $attendance->load('employee');
     }
@@ -297,6 +300,7 @@ class AttendanceService
         $this->logger->log('attendance.paused', $employee, $attendance, [
             'pause_client_id' => $pauseClientId,
         ]);
+        $this->logTrackingTransition('tracking.shift_paused', $attendance, $deviceAt);
 
         return $attendance->fresh(['employee']);
     }
@@ -347,8 +351,19 @@ class AttendanceService
         $this->logger->log('attendance.resumed', $employee, $attendance, [
             'total_paused_seconds' => (int) $attendance->total_paused_seconds,
         ]);
+        $this->logTrackingTransition('tracking.shift_resumed', $attendance, $deviceAt);
 
         return $attendance;
+    }
+
+    private function logTrackingTransition(string $event, Attendance $attendance, CarbonImmutable $deviceAt): void
+    {
+        Log::channel('gps')->info($event, [
+            'employee_id' => $attendance->employee_id,
+            'attendance_id' => $attendance->id,
+            'device_recorded_at' => $deviceAt->toISOString(),
+            'shift_started_at' => $attendance->workStartedAt()->toISOString(),
+        ]);
     }
 
     private function findOpenSession(User $employee, string $startClientId): Attendance
