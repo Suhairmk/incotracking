@@ -107,8 +107,10 @@ class AttendanceResource extends JsonResource
             return 'starting';
         }
 
-        return $this->last_heartbeat_at->lt($now->subMinutes($staleAfter))
-            ? 'stale'
-            : 'active';
+        if ($this->last_heartbeat_at->lt($now->subMinutes($staleAfter))) {
+            return 'stale';
+        }
+
+        return $this->tracking_state?->value === 'sync_delayed' ? 'sync_delayed' : 'active';
     }
 }

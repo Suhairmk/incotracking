@@ -25,6 +25,7 @@ class LiveLocationResource extends JsonResource
             $trackingState?->value === 'interrupted' => 'interrupted',
             $lastHeartbeat === null => 'starting',
             $lastHeartbeat->lt($now->subMinutes($staleAfter)) => 'stale',
+            $trackingState?->value === 'sync_delayed' => 'sync_delayed',
             $trackingState?->value === 'unknown' => 'waiting_gps',
             default => 'active',
         };

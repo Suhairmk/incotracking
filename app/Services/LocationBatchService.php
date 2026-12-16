@@ -76,7 +76,8 @@ class LocationBatchService
             }
 
             $recordedAt = CarbonImmutable::parse($point['recorded_at'], 'UTC')->utc();
-            $accuracy = (int) round((float) $point['accuracy_meters']);
+            $reportedAccuracy = (float) $point['accuracy_meters'];
+            $accuracy = (int) round($reportedAccuracy);
             $speedKmh = isset($point['speed_kmh']) ? (float) $point['speed_kmh'] : null;
             $native = isset($point['motion_activity']);
             $sampleEarliest = $native ? $attendance->workStartedAt() : $earliest;
@@ -86,7 +87,7 @@ class LocationBatchService
 
             if (! empty($point['is_mock'])) {
                 $reason = 'mock_location';
-            } elseif ((float) $point['accuracy_meters'] <= 0 || $accuracy > (int) config('tracking.max_accepted_accuracy_meters', 50)) {
+            } elseif ($reportedAccuracy <= 0 || $reportedAccuracy > (float) config('tracking.max_accepted_accuracy_meters', 50)) {
                 $reason = 'poor_accuracy';
             } elseif ($speedKmh !== null && $speedKmh > (float) config('tracking.max_speed_kmh', 180)) {
                 $reason = 'impossible_speed';
@@ -178,10 +179,19 @@ class LocationBatchService
             ->orderByDesc('id')
             ->first();
 
-        $staleFix = $heartbeat && $latestAccepted?->motion_activity !== null
-            && $latestAccepted->recorded_at->lt($now->subSeconds((int) config('tracking.native_gap_seconds', 25)));
+        $freshAfter = $now->subSeconds((int) config('tracking.native_gap_seconds', 25));
+        $lastFixAt = $latestAccepted?->recorded_at ?? $attendance->workStartedAt();
+        $staleFix = $heartbeat && ($latestAccepted?->motion_activity !== null || isset($recorder['started_at']))
+            && $lastFixAt->lt($freshAfter);
+        $localFixAt = isset($recorder['last_saved_fix_at'])
+            ? CarbonImmutable::parse($recorder['last_saved_fix_at']) : null;
+        $localFixIsRecent = $localFixAt !== null && $localFixAt->gte($freshAfter)
+            && $localFixAt->gte($attendance->workStartedAt()) && $localFixAt->lte($now->addSeconds(5));
         if ($staleFix) {
-            $state = TrackingState::Interrupted;
+            // A recent fix still in the device queue is evidence of recording,
+            // but can never contribute to the server route until it is uploaded.
+            $state = $state !== TrackingState::Interrupted && $localFixIsRecent
+                ? TrackingState::SyncDelayed : TrackingState::Interrupted;
         }
 
         DB::transaction(function () use ($attendance, $state, $now, $latestAccepted): void {
@@ -227,6 +237,7 @@ class LocationBatchService
             'previous_tracking_state' => $previousState,
             'tracking_state' => $attendance->tracking_state?->value,
             'heartbeat_fix_is_stale' => $staleFix,
+            'phone_has_recent_saved_fix' => $localFixIsRecent,
             'shift_status' => $attendance->status->value,
             'shift_paused' => $attendance->isPaused(),
             'seconds_since_previous_heartbeat' => $previousHeartbeatAt === null ? null : round($previousHeartbeatAt->diffInSeconds($now, false), 3),
@@ -244,7 +255,7 @@ class LocationBatchService
             'recalculation_pending' => $attendance->distance_needs_recalc,
             'gps_distance_meters' => $attendance->recordedGpsDistanceMeters(),
             'gps_distance_change_meters' => $attendance->recordedGpsDistanceMeters() - $distanceBefore,
-            'fix_details' => $this->describeFixes($rows, $newAcceptedTimes, $previousFixAt, $pauseWindows),
+            'fix_details' => $this->describeFixes($rows, $unique, $newAcceptedTimes, $previousFixAt, $pauseWindows),
             ...($recorder === [] ? [] : ['android_recorder' => $recorder]),
         ]);
 
@@ -272,11 +283,12 @@ class LocationBatchService
      * Describe quality and timing without copying coordinates into the file.
      *
      * @param  array<int, array<string, mixed>>  $rows
+     * @param  array<string, array<string, mixed>>  $submittedPoints
      * @param  array<string, CarbonImmutable>  $acceptedTimes
      * @param  list<array{0: float, 1: float}>  $pauseWindows
      * @return array<string, mixed>
      */
-    private function describeFixes(array $rows, array $acceptedTimes, ?CarbonInterface $previousFix, array $pauseWindows): array
+    private function describeFixes(array $rows, array $submittedPoints, array $acceptedTimes, ?CarbonInterface $previousFix, array $pauseWindows): array
     {
         usort($rows, fn (array $left, array $right): int => $left['recorded_at'] <=> $right['recorded_at']);
         $activityCounts = [];
@@ -289,11 +301,12 @@ class LocationBatchService
             $recordedAt = $acceptedTimes[$row['client_point_id']] ?? null;
             if ($recordedAt === null) {
                 if (count($rejectedExamples) < 5) {
+                    $submitted = $submittedPoints[$row['client_point_id']];
                     $rejectedExamples[] = [
                         'recorded_at_utc' => $row['recorded_at'],
                         'reason' => $row['rejection_reason'],
-                        'accuracy_meters' => $row['accuracy_meters'],
-                        'speed_kmh' => $row['speed_cm_per_second'] === null ? null : round($row['speed_cm_per_second'] * 0.036, 2),
+                        'accuracy_meters' => (float) $submitted['accuracy_meters'],
+                        'speed_kmh' => isset($submitted['speed_kmh']) ? (float) $submitted['speed_kmh'] : null,
                     ];
                 }
 

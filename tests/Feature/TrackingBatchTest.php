@@ -137,7 +137,7 @@ class TrackingBatchTest extends TestCase
             ],
             'points' => [
                 $this->point(12.9234567, 77.5987654, $fix, 8) + ['motion_activity' => 'vehicle'],
-                $this->point(12.9234567, 77.5987654, $fix, 120),
+                [...$this->point(12.9234567, 77.5987654, $fix, 50), 'accuracy_meters' => 50.4],
                 $this->point(12.9234567, 77.5987654, $recovered, 8) + ['motion_activity' => 'vehicle', 'break_before' => true],
             ],
         ];
@@ -153,6 +153,7 @@ class TrackingBatchTest extends TestCase
         $this->assertStringContainsString($payload['batch_id'], $log);
         $this->assertStringContainsString('"accepted_points":2', $log);
         $this->assertStringContainsString('"rejected_by_reason":{"poor_accuracy":1}', $log);
+        $this->assertStringContainsString('"accuracy_meters":50.4', $log);
         $this->assertStringContainsString('"last_accepted_fix_at":"'.$recovered->startOfSecond()->toISOString().'"', $log);
         $this->assertStringContainsString('"submitted_fix_gap_count":1', $log);
         $this->assertStringContainsString('"seconds":41', $log);
@@ -161,6 +162,51 @@ class TrackingBatchTest extends TestCase
         $this->assertStringNotContainsString('must-never-appear-in-gps-logs', $log);
         $this->assertStringNotContainsString('12.9234567', $log);
         $this->assertStringNotContainsString('77.5987654', $log);
+    }
+
+    public function test_recent_queued_android_fixes_report_a_sync_delay_and_then_restore_live_tracking(): void
+    {
+        $now = now('UTC')->startOfSecond();
+        $this->travelTo($now);
+        $attendance = Attendance::factory()->create();
+        $employee = $attendance->employee;
+        $url = '/api/v1/employee/tracking/batch';
+        $payload = [
+            'start_client_id' => $attendance->start_client_id,
+            'tracking_state' => 'moving',
+            'heartbeat' => true,
+        ];
+
+        Sanctum::actingAs($employee);
+        $this->postJson($url, $payload + [
+            'points' => [$this->point(12.971, 77.594, $now->copy()->subSeconds(40), 8) + ['motion_activity' => 'vehicle']],
+        ])->assertOk()->assertJsonPath('data.attendance.tracking_state', 'interrupted');
+
+        $this->postJson($url, $payload + [
+            'points' => [],
+            'recorder' => ['last_saved_fix_at_ms' => $now->copy()->subSecond()->getTimestamp() * 1000],
+        ])->assertOk()->assertJsonPath('data.attendance.tracking_state', 'sync_delayed');
+        $this->assertSame(1, $attendance->fresh()->accepted_points_count);
+        $this->assertSame(0, $attendance->fresh()->total_distance_meters);
+
+        Sanctum::actingAs(User::factory()->admin()->create());
+        $this->getJson('/api/v1/admin/live-locations')->assertOk()
+            ->assertJsonPath('data.0.health', 'sync_delayed');
+        $this->getJson('/api/v1/admin/dashboard?date='.$attendance->work_date->toDateString())->assertOk()
+            ->assertJsonPath('data.working', 1)
+            ->assertJsonPath('data.tracking_interrupted', 0);
+
+        Sanctum::actingAs($employee);
+        $this->postJson($url, $payload + [
+            'points' => [],
+            'recorder' => ['last_saved_fix_at_ms' => $now->copy()->addMinute()->getTimestamp() * 1000],
+        ])->assertOk()->assertJsonPath('data.attendance.tracking_state', 'interrupted');
+
+        $this->postJson($url, $payload + [
+            'points' => [$this->point(12.973, 77.594, $now->copy()->subSecond(), 8) + ['motion_activity' => 'vehicle']],
+        ])->assertOk()->assertJsonPath('data.attendance.tracking_state', 'moving');
+        $this->assertSame(2, $attendance->fresh()->accepted_points_count);
+        $this->assertSame(0, $attendance->fresh()->total_distance_meters);
     }
 
     public function test_an_unwritable_gps_log_does_not_prevent_sync(): void
