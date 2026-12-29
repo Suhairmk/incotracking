@@ -262,6 +262,46 @@ class OrderTest extends TestCase
         $this->assertDatabaseCount('orders', 0);
     }
 
+    public function test_field_staff_can_only_delete_their_own_orders_and_retry_the_deletion(): void
+    {
+        Queue::fake();
+        $product = Product::factory()->create();
+        $payload = $this->orderPayload([
+            'items' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price_paise' => 1895]],
+        ]);
+        $this->deleteJson('/api/v1/employee/orders/42')->assertUnauthorized();
+
+        Sanctum::actingAs($this->employee);
+        $id = $this->postJson('/api/v1/employee/orders', $payload)->assertCreated()->json('data.id');
+        $url = "/api/v1/employee/orders/{$id}";
+        $this->patchJson("{$url}/status", ['status' => 'delivered'])->assertOk();
+
+        $colleague = User::factory()->create();
+        Sanctum::actingAs($colleague);
+        $this->deleteJson($url, ['employee_id' => $this->employee->id])->assertForbidden();
+        $this->assertSame(1895, $this->shop->fresh()->credit_balance_paise);
+        $this->assertDatabaseHas('orders', ['id' => $id]);
+
+        Sanctum::actingAs($this->employee);
+        $this->deleteJson($url)->assertOk();
+        $this->deleteJson($url)->assertOk();
+        $this->assertDatabaseMissing('orders', ['id' => $id]);
+        $this->assertDatabaseMissing('order_items', ['order_id' => $id]);
+        $this->assertDatabaseMissing('shop_credit_entries', ['order_id' => $id]);
+        $this->assertDatabaseCount('notification_messages', 0);
+        $this->assertSame(0, $this->shop->fresh()->credit_balance_paise);
+        $this->assertDatabaseHas('activity_logs', [
+            'user_id' => $this->employee->id,
+            'action' => 'order.deleted',
+            'subject_type' => 'Order',
+            'subject_id' => $id,
+        ]);
+        $this->postJson('/api/v1/employee/orders', $payload)->assertStatus(410);
+
+        Sanctum::actingAs($colleague);
+        $this->deleteJson($url)->assertNotFound();
+    }
+
     public function test_an_upgrade_purges_old_deleted_orders_and_their_notifications(): void
     {
         Queue::fake();

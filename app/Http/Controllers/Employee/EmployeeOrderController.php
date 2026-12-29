@@ -7,11 +7,14 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Employee\StoreOrderRequest;
 use App\Http\Requests\Employee\UpdateOrderRequest;
 use App\Http\Resources\OrderResource;
+use App\Models\ActivityLog;
+use App\Models\NotificationMessage;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Shop;
 use App\Models\ShopCreditEntry;
 use App\Models\User;
+use App\Services\ActivityLogger;
 use App\Services\NotificationService;
 use App\Support\BusinessTime;
 use App\Support\Tax;
@@ -125,7 +128,7 @@ class EmployeeOrderController extends Controller
             ->where('client_order_hash', hash('sha256', $clientOrderId))
             ->when($lock, fn ($query) => $query->lockForUpdate())
             ->first(['order_id']);
-        abort_if($deleted !== null, 410, 'An administrator deleted this order.');
+        abort_if($deleted !== null, 410, 'This order was permanently deleted.');
     }
 
     private function notifyOrderPlaced(Order $order, NotificationService $notifications): void
@@ -159,6 +162,39 @@ class EmployeeOrderController extends Controller
         return response()->json([
             'data' => new OrderResource($order->load(self::RELATIONS)),
         ]);
+    }
+
+    public function destroy(Request $request, int $order, ActivityLogger $logger): JsonResponse
+    {
+        $actor = $request->user();
+        DB::transaction(function () use ($actor, $order, $logger): void {
+            $saved = Order::withTrashed()->lockForUpdate()->find($order);
+            if ($saved === null) {
+                // A retry can only confirm a deletion visible to this caller.
+                $deleted = $actor->isAdmin()
+                    ? DB::table('deleted_order_uploads')->where('order_id', $order)->exists()
+                    : ActivityLog::query()->where('user_id', $actor->id)
+                        ->where('action', 'order.deleted')->where('subject_type', class_basename(Order::class))
+                        ->where('subject_id', $order)->exists();
+                abort_unless($deleted, 404);
+
+                return;
+            }
+
+            $this->authorize('delete', $saved);
+            $this->withdrawOrderSale($saved, permanently: true);
+            NotificationMessage::query()->where('data->type', 'order')
+                ->whereIn('data->order_id', [$saved->id, (string) $saved->id])
+                ->delete();
+            DB::table('deleted_order_uploads')->insert([
+                'client_order_hash' => hash('sha256', $saved->client_order_id),
+                'order_id' => $saved->id,
+            ]);
+            $saved->forceDelete();
+            $logger->log('order.deleted', $actor, $saved, ['order_number' => $saved->order_number]);
+        }, 3);
+
+        return response()->json(['message' => 'Order deleted.']);
     }
 
     public function update(UpdateOrderRequest $request, Order $order): JsonResponse

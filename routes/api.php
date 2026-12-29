@@ -112,6 +112,7 @@ Route::prefix('v1')->group(function () {
                 ->middleware('throttle:uploads');
             Route::get('orders/{order}', [EmployeeOrderController::class, 'show']);
             Route::put('orders/{order}', [EmployeeOrderController::class, 'update']);
+            Route::delete('orders/{order}', [EmployeeOrderController::class, 'destroy'])->whereNumber('order');
             Route::patch('orders/{order}/cash-discount', [EmployeeOrderController::class, 'updateCashDiscount']);
             Route::patch('orders/{order}/status', [EmployeeOrderController::class, 'updateStatus']);
 

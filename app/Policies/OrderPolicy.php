@@ -33,6 +33,6 @@ class OrderPolicy
 
     public function delete(User $user, Order $order): bool
     {
-        return $user->isAdmin();
+        return $this->view($user, $order);
     }
 }
