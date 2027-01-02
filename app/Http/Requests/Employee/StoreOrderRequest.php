@@ -19,6 +19,7 @@ class StoreOrderRequest extends FormRequest
             'client_order_id' => ['required', 'string', 'size:26'],
             'shop_id' => ['required', 'integer', 'exists:shops,id'],
             'with_gst' => ['sometimes', 'boolean'],
+            'deliver_by_distributor' => ['sometimes', 'boolean'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'device_created_at' => ['required', 'date'],
             ...$this->itemRules(),

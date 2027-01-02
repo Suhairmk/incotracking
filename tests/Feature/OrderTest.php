@@ -161,12 +161,45 @@ class OrderTest extends TestCase
             ->assertCreated()
             ->assertJsonPath('data.employee.id', $this->admin->id)
             ->assertJsonPath('data.with_gst', false)
+            ->assertJsonPath('data.deliver_by_distributor', false)
             ->assertJsonPath('data.total_paise', 3790)
             ->assertJsonPath('data.items.0.free_quantity', 1);
         $this->postJson('/api/v1/admin/orders', $payload)->assertOk();
         $this->assertDatabaseCount('orders', 1);
         $this->assertSame(3790, $this->shop->fresh()->credit_balance_paise);
         $this->assertDatabaseCount('notification_messages', 0);
+    }
+
+    public function test_distributor_orders_stay_visible_and_never_create_a_linked_credit_sale(): void
+    {
+        $product = Product::factory()->create(['price_paise' => 1895]);
+        $payload = $this->orderPayload([
+            'with_gst' => false,
+            'deliver_by_distributor' => true,
+            'items' => [['product_id' => $product->id, 'quantity' => 2, 'unit_price_paise' => 1895]],
+        ]);
+        Sanctum::actingAs($this->employee);
+
+        $order = $this->postJson('/api/v1/employee/orders', $payload)->assertCreated()
+            ->assertJsonPath('data.deliver_by_distributor', true)
+            ->assertJsonPath('data.with_gst', false)
+            ->assertJsonPath('data.total_paise', 3790)->json('data');
+        $url = '/api/v1/employee/orders/'.$order['id'];
+        $this->postJson('/api/v1/employee/orders', $payload)->assertOk()->assertJsonPath('data.id', $order['id']);
+        $this->putJson($url, [
+            'revision' => $order['revision'],
+            'items' => [[...$payload['items'][0], 'id' => $order['items'][0]['id'], 'quantity' => 3]],
+        ])->assertOk()->assertJsonPath('data.deliver_by_distributor', true)->assertJsonPath('data.total_paise', 5685);
+        $this->patchJson("{$url}/status", ['status' => 'delivered'])->assertOk();
+        $this->getJson('/api/v1/employee/orders')->assertOk()->assertJsonPath('data.0.deliver_by_distributor', true);
+
+        Sanctum::actingAs($this->admin);
+        $this->getJson('/api/v1/admin/orders?with_gst=0')->assertOk()
+            ->assertJsonPath('data.0.id', $order['id'])
+            ->assertJsonPath('data.0.deliver_by_distributor', true);
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertDatabaseCount('shop_credit_entries', 0);
+        $this->assertSame(0, $this->shop->fresh()->credit_balance_paise);
     }
 
     public function test_administrators_can_filter_orders_by_gst_classification(): void

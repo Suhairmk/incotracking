@@ -373,6 +373,7 @@ class EmployeeOrderController extends Controller
             'status' => OrderStatus::Pending,
             'total_paise' => 0,
             'with_gst' => $data['with_gst'] ?? true,
+            'deliver_by_distributor' => $data['deliver_by_distributor'] ?? false,
             'notes' => filled($data['notes'] ?? null) ? trim($data['notes']) : null,
             'device_created_at' => $data['device_created_at'],
             'server_recorded_at' => now('UTC'),
@@ -393,19 +394,19 @@ class EmployeeOrderController extends Controller
             ),
         ]);
 
-        // A new order adds a sale at the full GST-inclusive amount. Legacy orders
-        // without a linked sale do not get one retroactively when edited.
-        ShopCreditEntry::create([
-            'shop_id' => $order->shop_id,
-            'type' => ShopCreditEntry::TYPE_SALE,
-            'amount_paise' => $order->total_paise,
-            'entry_date' => $order->business_date,
-            'reference' => $order->order_number,
-            'details' => 'Order '.$order->order_number,
-            'order_id' => $order->id,
-            'source' => ShopCreditEntry::SOURCE_ORDER,
-            'created_by' => $employeeId,
-        ]);
+        if (! $order->deliver_by_distributor) {
+            ShopCreditEntry::create([
+                'shop_id' => $order->shop_id,
+                'type' => ShopCreditEntry::TYPE_SALE,
+                'amount_paise' => $order->total_paise,
+                'entry_date' => $order->business_date,
+                'reference' => $order->order_number,
+                'details' => 'Order '.$order->order_number,
+                'order_id' => $order->id,
+                'source' => ShopCreditEntry::SOURCE_ORDER,
+                'created_by' => $employeeId,
+            ]);
+        }
 
         return $order->fresh();
     }

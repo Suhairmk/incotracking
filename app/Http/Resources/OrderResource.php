@@ -21,6 +21,7 @@ class OrderResource extends JsonResource
             'total_paise' => $this->total_paise,
             'cash_discount_paise' => $this->cash_discount_paise ?? 0,
             'with_gst' => $this->with_gst ?? true,
+            'deliver_by_distributor' => $this->deliver_by_distributor ?? false,
             // GST breakdown: pre-rollout orders keep subtotal = total and a
             // zero rate, so clients can tell taxed from legacy rows apart.
             'subtotal_paise' => $this->subtotal_paise,

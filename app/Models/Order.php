@@ -20,6 +20,7 @@ class Order extends Model
         'employee_id',
         'status',
         'with_gst',
+        'deliver_by_distributor',
         'revision',
         'business_date',
         'total_paise',
@@ -41,6 +42,7 @@ class Order extends Model
         return [
             'status' => OrderStatus::class,
             'with_gst' => 'boolean',
+            'deliver_by_distributor' => 'boolean',
             'revision' => 'integer',
             'business_date' => 'date',
             'total_paise' => 'integer',
